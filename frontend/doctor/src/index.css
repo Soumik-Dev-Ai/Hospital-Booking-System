@@ -5,6 +5,7 @@
   --font-sans: "DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
 
   --color-alabaster: #f5f2ea;
+  --color-alabaster-100: #f5f2ea;
   --color-alabaster-soft: #eae5d5;
   --color-cream: #e6dfcc;
   --color-sage: #a3baab;
@@ -18,10 +19,15 @@
   --color-forest-400: #3c7a5f;
   --color-mint: #8ed3b0;
   --color-mint-dim: #5fae8c;
+  --color-champagne-300: #ecdcb2;
+  --color-champagne-400: #d2ae74;
   --color-gold: #d2ae74;
   --color-gold-soft: #ecdcb2;
   --color-amber: #e2a53e;
   --color-crimson: #e2604b;
+  --color-warn-300: #f5c36c;
+  --color-warn-400: #e2a53e;
+  --color-warn-500: #c88622;
 
   --animate-drift-a: drift-a 30s ease-in-out infinite alternate;
   --animate-drift-b: drift-b 38s ease-in-out infinite alternate;

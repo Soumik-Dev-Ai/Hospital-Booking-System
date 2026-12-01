@@ -25,13 +25,6 @@ import {
 
 type Tab = "all" | "checklists" | "prescriptions" | "records";
 
-const tabs: { id: Tab; label: string; count: number }[] = [
-  { id: "all", label: "All", count: 0 },
-  { id: "checklists", label: "Checklists", count: 3 },
-  { id: "prescriptions", label: "Prescriptions", count: 3 },
-  { id: "records", label: "Service Records", count: 3 },
-];
-
 interface Props {
   checklists: Checklist[];
   prescriptions: Prescription[];
@@ -57,6 +50,12 @@ export default function RecordsView({
   focusId,
   onFocusConsumed,
 }: Props) {
+  const tabs: { id: Tab; label: string; count: number }[] = [
+    { id: "all", label: "All", count: 0 },
+    { id: "checklists", label: "Checklists", count: checklists.length },
+    { id: "prescriptions", label: "Prescriptions", count: prescriptions.length },
+    { id: "records", label: "Service Records", count: records.length },
+  ];
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<Tab>("all");
   const [expanded, setExpanded] = useState<string | null>(null);

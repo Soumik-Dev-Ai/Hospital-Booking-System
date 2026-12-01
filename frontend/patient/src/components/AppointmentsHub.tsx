@@ -1,11 +1,12 @@
+import { useState } from "react";
 import { motion } from "framer-motion";
 import { cn } from "../utils/cn";
 import {
   dayLabel,
   fullDate,
   greeting,
-  patient,
   type Appointment,
+  type Patient,
 } from "../data/mock";
 import { Icon } from "./Icons";
 import {
@@ -24,6 +25,7 @@ export interface HubStats {
 }
 
 interface Props {
+  profile: Patient;
   appointments: Appointment[];
   stats: HubStats;
   highlightId: string | null;
@@ -31,9 +33,12 @@ interface Props {
   onRecords: () => void;
   onViewPrescription: (rxId: string) => void;
   onViewRecord: (recId: string) => void;
+  onCancelAppointment?: (id: string) => Promise<void>;
+  onRescheduleAppointment?: (id: string, date: string, time: string) => Promise<void>;
 }
 
 export default function AppointmentsHub({
+  profile,
   appointments,
   stats,
   highlightId,
@@ -41,13 +46,15 @@ export default function AppointmentsHub({
   onRecords,
   onViewPrescription,
   onViewRecord,
+  onCancelAppointment,
+  onRescheduleAppointment,
 }: Props) {
   const upcoming = appointments
     .filter((a) => a.status === "confirmed")
     .sort((a, b) => a.dayOffset - b.dayOffset);
 
   const past = appointments
-    .filter((a) => a.status === "completed")
+    .filter((a) => a.status === "completed" || a.status === "cancelled")
     .sort((a, b) => b.dayOffset - a.dayOffset);
 
   return (
@@ -76,11 +83,11 @@ export default function AppointmentsHub({
           {/* Left – greeting */}
           <div className="flex flex-col justify-center">
             <Eyebrow tone="light">
-              Member since {patient.memberSince} · {patient.plan}
+              Member since {profile.memberSince} · {profile.plan}
             </Eyebrow>
             <h1 className="mt-5 font-display text-[2.6rem] font-medium leading-[1.04] tracking-tight md:text-6xl">
               {greeting()},{" "}
-              <em className="italic text-champagne-300">{patient.firstName}.</em>
+              <em className="italic text-champagne-300">{profile.firstName}.</em>
             </h1>
             <p className="mt-5 max-w-md text-[15px] leading-relaxed text-forest-100/80">
               Your care team is standing by. You have{" "}
@@ -162,7 +169,13 @@ export default function AppointmentsHub({
             className="grid gap-4 md:grid-cols-2"
           >
             {upcoming.map((apt) => (
-              <AppointmentCard key={apt.id} apt={apt} isNew={highlightId === apt.id} />
+              <AppointmentCard
+                key={apt.id}
+                apt={apt}
+                isNew={highlightId === apt.id}
+                onCancel={onCancelAppointment}
+                onReschedule={onRescheduleAppointment}
+              />
             ))}
           </motion.div>
         )}
@@ -245,10 +258,29 @@ function StatCard({
   );
 }
 
-function AppointmentCard({ apt, isNew }: { apt: Appointment; isNew: boolean }) {
+function AppointmentCard({
+  apt,
+  isNew,
+  onCancel,
+  onReschedule,
+}: {
+  apt: Appointment;
+  isNew: boolean;
+  onCancel?: (id: string) => Promise<void>;
+  onReschedule?: (id: string, date: string, time: string) => Promise<void>;
+}) {
   const date = dayLabel(apt.dayOffset);
   const dayNum = new Date();
   dayNum.setDate(dayNum.getDate() + apt.dayOffset);
+  const [rescheduling, setRescheduling] = useState(false);
+  const [newDate, setNewDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + Math.max(1, apt.dayOffset + 1));
+    return d.toISOString().slice(0, 10);
+  });
+  const [newTime, setNewTime] = useState(apt.time || "10:00");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
   return (
     <motion.article
@@ -314,6 +346,95 @@ function AppointmentCard({ apt, isNew }: { apt: Appointment; isNew: boolean }) {
           {apt.note}
         </p>
       )}
+
+      {(onCancel || onReschedule) && (
+        <div className="mt-4 border-t border-forest-900/8 pt-3.5">
+          {rescheduling ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="date"
+                  value={newDate}
+                  onChange={(e) => setNewDate(e.target.value)}
+                  className="min-h-[44px] flex-1 rounded-xl border border-forest-900/15 bg-white px-3 text-xs font-medium text-forest-950"
+                />
+                <input
+                  type="time"
+                  value={newTime}
+                  onChange={(e) => setNewTime(e.target.value)}
+                  className="min-h-[44px] rounded-xl border border-forest-900/15 bg-white px-3 text-xs font-medium text-forest-950"
+                />
+              </div>
+              {err && <p className="text-xs font-medium text-red-700">{err}</p>}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (!onReschedule) return;
+                    setBusy(true);
+                    setErr(null);
+                    try {
+                      await onReschedule(apt.id, newDate, newTime);
+                      setRescheduling(false);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : "Could not reschedule");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="min-h-[44px] rounded-full bg-forest-800 px-4 text-xs font-semibold text-alabaster-50 disabled:opacity-60"
+                >
+                  {busy ? "Saving…" : "Confirm time"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRescheduling(false);
+                    setErr(null);
+                  }}
+                  className="min-h-[44px] rounded-full border border-forest-900/15 px-4 text-xs font-semibold text-forest-700"
+                >
+                  Back
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {onReschedule && (
+                <button
+                  type="button"
+                  onClick={() => setRescheduling(true)}
+                  className="min-h-[44px] rounded-full border border-forest-900/12 bg-alabaster-100/80 px-4 text-[11.5px] font-semibold text-forest-700 transition hover:bg-forest-800 hover:text-alabaster-100"
+                >
+                  Reschedule
+                </button>
+              )}
+              {onCancel && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    try {
+                      await onCancel(apt.id);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : "Unable to cancel");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="min-h-[44px] rounded-full border border-red-200 bg-red-50/80 px-4 text-[11.5px] font-semibold text-red-700 transition hover:bg-red-600 hover:text-white disabled:opacity-60"
+                >
+                  {busy ? "Cancelling…" : "Cancel booking"}
+                </button>
+              )}
+              {err && <span className="text-xs font-medium text-red-700">{err}</span>}
+            </div>
+          )}
+        </div>
+      )}
     </motion.article>
   );
 }
@@ -359,7 +480,9 @@ function PastRow({
               View prescription
             </button>
           )}
-          <StatusChip tone="green" icon="check">Completed</StatusChip>
+          <StatusChip tone={apt.status === "cancelled" ? "champagne" : "green"} icon={apt.status === "cancelled" ? "clock" : "check"}>
+            {apt.status === "cancelled" ? "Cancelled" : "Completed"}
+          </StatusChip>
         </div>
       </div>
     </motion.div>

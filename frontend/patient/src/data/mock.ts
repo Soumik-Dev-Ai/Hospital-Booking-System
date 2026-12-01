@@ -27,7 +27,8 @@ export interface Appointment {
   time: string;
   duration: string;
   location: string;
-  status: "confirmed" | "completed";
+  status: "confirmed" | "completed" | "cancelled";
+  rawStatus?: string;
   note?: string;
   hasRecord?: boolean;
   /** Links this visit to a lab/test report in the records vault */

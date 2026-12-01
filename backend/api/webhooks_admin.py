@@ -49,7 +49,7 @@ async def replay_webhook(
     try:
         if event.source == "calendly":
             await _handle_calendly_replay(db, event)
-        elif event.source == "gmail":
+        elif event.source in ("gmail", "gmail_pubsub"):
             await _handle_gmail_replay(db, event)
         else:
             raise ValueError(f"Unknown webhook source: {event.source}")

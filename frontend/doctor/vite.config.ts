@@ -14,6 +14,9 @@ const __dirname = path.dirname(__filename);
 export default defineConfig({
   plugins: [react(), tailwindcss(), viteSingleFile()],
   base: "/doctor/",
+  server: {
+    port: 5174,
+  },
   envPrefix: ["VITE_", "NEXT_PUBLIC_"],
   resolve: {
     alias: {

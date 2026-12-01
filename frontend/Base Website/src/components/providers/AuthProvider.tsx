@@ -10,7 +10,16 @@ import {
   type ReactNode,
 } from "react";
 import { decodeJwt } from "jose";
-import { apiLogin, apiLogout, apiMe, apiSignup, type LoginInput, type SignupInput } from "@/lib/client-api";
+import {
+  ApiError,
+  apiLogin,
+  apiLogout,
+  apiMe,
+  apiSignup,
+  pingBackend,
+  type LoginInput,
+  type SignupInput,
+} from "@/lib/client-api";
 import type { AuthUser, Role, Session } from "@/lib/types";
 import { AuthModal } from "@/components/auth/AuthModal";
 import { TransitionLoader } from "@/components/transition/TransitionLoader";
@@ -28,6 +37,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   token: string | null;
   status: AuthStatus;
+  backendReachable: boolean;
   authOpen: boolean;
   setAuthOpen: (open: boolean) => void;
   authIntent: "book" | null;
@@ -36,12 +46,8 @@ interface AuthContextValue {
   closeAuth: () => void;
   login: (input: LoginInput) => Promise<{ ok: boolean; error?: string; user?: AuthUser }>;
   signup: (input: SignupInput) => Promise<{ ok: boolean; error?: string; user?: AuthUser }>;
+  setSessionDirect: (session: Session) => void;
   logout: () => void;
-  // Phase 3 addendum: outbound cross-app redirect.
-  // `triggerTransition` mounts the 3D-glass gyroscope, lets it enter, then
-  // executes a hard reload to `destPath`. The auth token is already in
-  // localStorage (written by `login`/`signup` before `triggerTransition` runs),
-  // so the destination dashboard picks it up seamlessly.
   transitioning: boolean;
   triggerTransition: (destPath: string) => void;
 }
@@ -55,11 +61,19 @@ export function useAuth(): AuthContextValue {
 }
 
 export function dashPath(role: Role): string {
-  // Phase 3 addendum: cross-app redirect now goes to the static-exported
-  // dashboard subfolder (/patient/, /doctor/, /admin/) instead of an internal
-  // Next.js route. Same-origin window.location.href preserves localStorage so
-  // the AuthProvider session survives the hard reload.
   return `/${role}/`;
+}
+
+export function clearAuthStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(SESSION_KEY);
+    window.localStorage.removeItem("aurelis_token");
+    window.localStorage.removeItem("aurelis_role");
+    window.localStorage.removeItem("aurelis_name");
+  } catch {
+    // ignore storage access errors in private browsing
+  }
 }
 
 function readStoredSession(): Session | null {
@@ -71,7 +85,7 @@ function readStoredSession(): Session | null {
     if (!parsed?.token || !parsed?.user) return null;
     const claims = decodeJwt(parsed.token);
     if (claims.exp && typeof claims.exp === "number" && claims.exp * 1000 < Date.now()) {
-      window.localStorage.removeItem(SESSION_KEY);
+      clearAuthStorage();
       return null;
     }
     return parsed;
@@ -84,17 +98,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
+  const [backendReachable, setBackendReachable] = useState(true);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "signup">("login");
   const [authIntent, setAuthIntent] = useState<"book" | null>(null);
 
-  // Wake backend on site load so Render cold starts finish before login/booking.
   useEffect(() => {
-    const apiBase = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
-    fetch(`${apiBase}/health`, { method: "GET", keepalive: true }).catch(() => {});
+    pingBackend();
   }, []);
 
-  // Restore a cached session so returning members never re-authenticate.
   useEffect(() => {
     const stored = readStoredSession();
     if (!stored) {
@@ -108,20 +120,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((fresh) => {
         setUser(fresh);
         setStatus("authed");
+        setBackendReachable(true);
       })
-      .catch(() => {
-        window.localStorage.removeItem(SESSION_KEY);
-        setUser(null);
-        setToken(null);
-        setStatus("guest");
+      .catch((err) => {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          clearAuthStorage();
+          setUser(null);
+          setToken(null);
+          setStatus("guest");
+        } else {
+          // Keep session intact during Render cold starts / transient 502-504s
+          setBackendReachable(false);
+        }
       });
   }, []);
 
   const persist = useCallback((session: Session) => {
-    window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    try {
+      window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      window.localStorage.setItem("aurelis_token", session.token);
+      window.localStorage.setItem("aurelis_role", session.user.role);
+      window.localStorage.setItem("aurelis_name", session.user.fullName);
+    } catch {
+      // ignore storage quota errors
+    }
     setUser(session.user);
     setToken(session.token);
     setStatus("authed");
+    setBackendReachable(true);
   }, []);
 
   const openAuth = useCallback((opts?: OpenAuthOptions) => {
@@ -145,7 +171,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: err instanceof Error ? err.message : "Login failed. Please try again." };
       }
     },
-    [persist]
+    [persist],
   );
 
   const signup = useCallback(
@@ -158,26 +184,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: err instanceof Error ? err.message : "Sign-up failed. Please try again." };
       }
     },
-    [persist]
+    [persist],
   );
 
   const logout = useCallback(() => {
     if (token) void apiLogout(token).catch(() => undefined);
-    window.localStorage.removeItem(SESSION_KEY);
+    clearAuthStorage();
     setUser(null);
     setToken(null);
     setStatus("guest");
-  }, []);
+  }, [token]);
 
-  // ---- Phase 3 addendum: outbound cross-app redirect ----
   const [transitioning, setTransitioning] = useState(false);
   const triggerTransition = useCallback((destPath: string) => {
     setTransitioning(true);
-    // 700ms matches the loader's enter duration (500ms opacity) + a small
-    // buffer so the gyroscope is fully visible before the browser navigates.
     window.setTimeout(() => {
       window.location.href = destPath;
-    }, 700);
+    }, 650);
   }, []);
 
   const value = useMemo(
@@ -185,6 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       token,
       status,
+      backendReachable,
       authOpen,
       setAuthOpen,
       authIntent,
@@ -193,11 +217,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       closeAuth,
       login,
       signup,
+      setSessionDirect: persist,
       logout,
       transitioning,
       triggerTransition,
     }),
-    [user, token, status, authOpen, authIntent, authMode, openAuth, closeAuth, login, signup, logout, transitioning, triggerTransition]
+    [
+      user,
+      token,
+      status,
+      backendReachable,
+      authOpen,
+      authIntent,
+      authMode,
+      openAuth,
+      closeAuth,
+      login,
+      signup,
+      persist,
+      logout,
+      transitioning,
+      triggerTransition,
+    ],
   );
 
   return (
@@ -205,8 +246,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
       <AuthModal />
       {transitioning && <TransitionLoader />}
-  </AuthContext.Provider>
+    </AuthContext.Provider>
   );
 }
-
-

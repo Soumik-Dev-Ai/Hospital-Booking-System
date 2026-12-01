@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from models import (
     Appointment, AppointmentStatus, Patient, DailyBriefing,
@@ -39,6 +40,7 @@ from core.database import async_session_factory
 from core.logging import get_logger, correlation_id
 from core.config import settings
 import arq
+from arq.connections import RedisSettings
 from api.lives import broadcast_event
 
 logger = get_logger("cron_enforcement")
@@ -95,31 +97,37 @@ _NON_PURGEABLE = {
 }
 
 
+def _to_clinic_local(dt: datetime) -> datetime:
+    utc_dt = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return utc_dt.astimezone(_clinic_tz())
+
+
 async def _warning_48h(sess, cs, now_utc: datetime):
-    """Pass 1: 48-hour warning. PENDING_INTAKE appts ~2 days out, no warning yet."""
-    window_min = now_utc + timedelta(hours=cs.warning_hours_before - 2)
-    window_max = now_utc + timedelta(hours=cs.warning_hours_before + 2)
+    """Pass 1: Full warning window (0h < delta <= warning_hours_before) so daily runs have zero blind spots."""
+    window_max = now_utc + timedelta(hours=cs.warning_hours_before)
 
     result = await sess.execute(
         select(Appointment)
+        .options(selectinload(Appointment.patient))
         .where(Appointment.status == AppointmentStatus.PENDING_INTAKE)
-        .where(Appointment.scheduled_at >= window_min)
+        .where(Appointment.scheduled_at > now_utc)
         .where(Appointment.scheduled_at <= window_max)
         .where(Appointment.warning_sent_at.is_(None))
     )
     appointments = result.scalars().all()
     warned = 0
     for apt in appointments:
-        await sess.refresh(apt, ["patient"])
         patient = apt.patient
         if not patient:
             continue
 
+        sched_local = _to_clinic_local(apt.scheduled_at)
+        deadline_local = _to_clinic_local(apt.scheduled_at - timedelta(hours=cs.warning_hours_before))
         html_body = _render_template(
             "warning_email.html",
             patient_name=patient.full_name,
-            appointment_time=apt.scheduled_at.strftime("%B %d, %Y at %I:%M %p"),
-            deadline_time=(apt.scheduled_at - timedelta(hours=cs.warning_hours_before)).strftime("%B %d, %Y at %I:%M %p"),
+            appointment_time=sched_local.strftime("%B %d, %Y at %I:%M %p %Z"),
+            deadline_time=deadline_local.strftime("%B %d, %Y at %I:%M %p %Z"),
             clinic_name=settings.clinic_name,
         )
         await _send_email_limited(
@@ -128,46 +136,51 @@ async def _warning_48h(sess, cs, now_utc: datetime):
             subject="URGENT: Intake Required for Your Appointment",
             html_body=html_body,
         )
-        apt.warning_sent_at = datetime.now(timezone.utc)
+        now_sent = datetime.now(timezone.utc)
+        apt.warning_sent_at = now_sent
         apt.status = AppointmentStatus.WARNED
-        apt.updated_at = datetime.now(timezone.utc)
+        apt.updated_at = now_sent
         warned += 1
         logger.info("warning_sent", appointment_id=str(apt.id), patient=patient.email)
-        await broadcast_event("appointment.warned", {
-            "appointment_id": str(apt.id),
-            "patient_email": patient.email,
-            "scheduled_at": apt.scheduled_at.isoformat(),
-        })
+        await broadcast_event(
+            "appointment.warned",
+            {
+                "appointment_id": str(apt.id),
+                "patient_email": patient.email,
+                "doctor_id": str(apt.doctor_id) if apt.doctor_id else None,
+                "scheduled_at": apt.scheduled_at.isoformat(),
+            },
+            doctor_id=str(apt.doctor_id) if apt.doctor_id else None,
+        )
 
     logger.info("warning_pass_complete", warned_count=warned)
     return warned
 
 
 async def _reminder_24h(sess, cs, now_utc: datetime):
-    """Pass 2: 24-hour reminder. COMPLIANT-only appts ~1 day out, no reminder yet.
-    Does NOT change appointment status."""
-    window_min = now_utc + timedelta(hours=cs.reminder_hours_before - 2)
-    window_max = now_utc + timedelta(hours=cs.reminder_hours_before + 2)
+    """Pass 2: Full reminder window (0h < delta <= reminder_hours_before) for COMPLIANT appointments."""
+    window_max = now_utc + timedelta(hours=cs.reminder_hours_before)
 
     result = await sess.execute(
         select(Appointment)
+        .options(selectinload(Appointment.patient))
         .where(Appointment.status == AppointmentStatus.COMPLIANT)
-        .where(Appointment.scheduled_at >= window_min)
+        .where(Appointment.scheduled_at > now_utc)
         .where(Appointment.scheduled_at <= window_max)
         .where(Appointment.reminder_sent_at.is_(None))
     )
     appointments = result.scalars().all()
     reminded = 0
     for apt in appointments:
-        await sess.refresh(apt, ["patient"])
         patient = apt.patient
         if not patient:
             continue
 
+        sched_local = _to_clinic_local(apt.scheduled_at)
         html_body = _render_template(
             "reminder_email.html",
             patient_name=patient.full_name,
-            appointment_time=apt.scheduled_at.strftime("%B %d, %Y at %I:%M %p"),
+            appointment_time=sched_local.strftime("%B %d, %Y at %I:%M %p %Z"),
             clinic_name=settings.clinic_name,
         )
         await _send_email_limited(
@@ -176,16 +189,21 @@ async def _reminder_24h(sess, cs, now_utc: datetime):
             subject=f"Reminder: Your {settings.clinic_name} Appointment Tomorrow",
             html_body=html_body,
         )
-        apt.reminder_sent_at = datetime.now(timezone.utc)
-        apt.updated_at = datetime.now(timezone.utc)
-        # NOTE: deliberately NO status change — this is a courtesy touch only.
+        now_sent = datetime.now(timezone.utc)
+        apt.reminder_sent_at = now_sent
+        apt.updated_at = now_sent
         reminded += 1
         logger.info("reminder_sent", appointment_id=str(apt.id), patient=patient.email)
-        await broadcast_event("appointment.reminder_sent", {
-            "appointment_id": str(apt.id),
-            "patient_email": patient.email,
-            "scheduled_at": apt.scheduled_at.isoformat(),
-        })
+        await broadcast_event(
+            "appointment.reminder_sent",
+            {
+                "appointment_id": str(apt.id),
+                "patient_email": patient.email,
+                "doctor_id": str(apt.doctor_id) if apt.doctor_id else None,
+                "scheduled_at": apt.scheduled_at.isoformat(),
+            },
+            doctor_id=str(apt.doctor_id) if apt.doctor_id else None,
+        )
 
     logger.info("reminder_pass_complete", reminded_count=reminded)
     return reminded
@@ -240,6 +258,7 @@ async def _compile_briefing(sess, today: date, warned: int, reminded: int, purge
 
     result = await sess.execute(
         select(Appointment)
+        .options(selectinload(Appointment.patient), selectinload(Appointment.intake_submission))
         .where(Appointment.scheduled_at >= day_start)
         .where(Appointment.scheduled_at <= day_end)
         .order_by(Appointment.scheduled_at)
@@ -248,7 +267,6 @@ async def _compile_briefing(sess, today: date, warned: int, reminded: int, purge
     schedule_lines = []
     needs_attention = []
     for apt in today_appointments:
-        await sess.refresh(apt, ["patient", "intake_submission"])
         if apt.status == AppointmentStatus.NEEDS_MANUAL_REVIEW:
             needs_attention.append(apt)
         status_label = {
@@ -261,13 +279,14 @@ async def _compile_briefing(sess, today: date, warned: int, reminded: int, purge
             AppointmentStatus.MANUALLY_OVERRIDDEN: "[OVERRIDE]",
             AppointmentStatus.COMPLETED: "[DONE]    ",
         }.get(apt.status, "[?]")
-        line = f"{status_label} {apt.scheduled_at.strftime('%I:%M %p')} - {apt.patient.full_name if apt.patient else '<unknown>'} ({apt.status.value})"
+        sched_local = _to_clinic_local(apt.scheduled_at)
+        line = f"{status_label} {sched_local.strftime('%I:%M %p %Z')} - {apt.patient.full_name if apt.patient else '<unknown>'} ({apt.status.value})"
         if apt.intake_submission and apt.intake_submission.completeness_score:
             line += f" | score: {apt.intake_submission.completeness_score}%"
         schedule_lines.append(line)
 
     review_lines = [
-        f"  ! {apt.scheduled_at.strftime('%H:%M')} - {apt.patient.full_name if apt.patient else '?'} — AI parse failed, awaiting doctor review"
+        f"  ! {_to_clinic_local(apt.scheduled_at).strftime('%H:%M %Z')} - {apt.patient.full_name if apt.patient else '?'} — AI parse failed, awaiting doctor review"
         for apt in needs_attention
     ]
 
@@ -367,20 +386,20 @@ async def run_enforcement():
 
         arq_pool = None
         try:
-            arq_pool = await arq.create_pool(settings.redis_url)
+            arq_pool = await arq.create_pool(RedisSettings.from_dsn(settings.redis_url))
         except Exception as e:
             logger.error("arq_pool_create_failed", error=str(e))
-            # In dry-run we don't strictly need the pool (purge path stays in log-only branch).
-            # In LIVE mode we MUST hard-abort to avoid silently dropping cancellations.
             if not cs.dry_run_mode:
                 logger.error("cron_abort_no_redis_in_live_mode")
                 raise RuntimeError("Redis queue unreachable and dry_run disabled — refusing to run")
 
-        # Criterion 1: run warning and reminder passes concurrently (independent queries).
-        warned_task = asyncio.create_task(_warning_48h(sess, cs, now_utc))
-        reminded_task = asyncio.create_task(_reminder_24h(sess, cs, now_utc))
-        warned, reminded = await asyncio.gather(warned_task, reminded_task)
-        await sess.commit()
+        # Run warning and reminder passes concurrently with independent AsyncSessions
+        async with async_session_factory() as warn_sess, async_session_factory() as rem_sess:
+            warned_task = asyncio.create_task(_warning_48h(warn_sess, cs, now_utc))
+            reminded_task = asyncio.create_task(_reminder_24h(rem_sess, cs, now_utc))
+            warned, reminded = await asyncio.gather(warned_task, reminded_task)
+            await warn_sess.commit()
+            await rem_sess.commit()
 
         purge = await _purge_today(sess, cs, today, arq_pool)
         await sess.commit()

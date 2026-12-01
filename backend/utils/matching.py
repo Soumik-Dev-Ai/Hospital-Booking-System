@@ -64,10 +64,16 @@ def fuzzy_match_patient(
 def find_patient_by_email(
     input_email: str,
     candidate_emails: list[str],
-    threshold: float = 0.85,
+    threshold: float = 1.0,
 ) -> Optional[str]:
-    """Fuzzy match an email address against known emails."""
-    return fuzzy_match_patient(input_email, candidate_emails, threshold)
+    """Exact case-insensitive email match (never fuzzy-match emails across patients)."""
+    needle = (input_email or "").strip().lower()
+    if not needle:
+        return None
+    for candidate in candidate_emails:
+        if (candidate or "").strip().lower() == needle:
+            return candidate
+    return None
 
 
 def normalize_name(name: str) -> str:

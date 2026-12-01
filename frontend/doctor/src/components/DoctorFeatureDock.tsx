@@ -1,12 +1,179 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { completeAppointmentApi, fetchTodayBriefing } from "../lib/backend";
+import { todayKey, type Appointment } from "../lib/mock";
 
-export function DoctorFeatureDock({ onToast }: { onToast?: (message: string) => void }) {
+interface Props {
+  appointments: Appointment[];
+  connected: boolean;
+  onToast?: (message: string) => void;
+  onRefresh?: () => Promise<void> | void;
+}
+
+export function DoctorFeatureDock({ appointments, connected, onToast, onRefresh }: Props) {
   const [briefingOpen, setBriefingOpen] = useState(false);
+  const [briefingText, setBriefingText] = useState<string | null>(null);
+  const [selectedAptId, setSelectedAptId] = useState<string>("");
+  const [completing, setCompleting] = useState(false);
   const [completed, setCompleted] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [uploaded, setUploaded] = useState(false);
   const [prescription, setPrescription] = useState("");
-  useEffect(() => { const timer = window.setInterval(() => onToast?.("Schedule refreshed from live updates"), 30000); return () => window.clearInterval(timer); }, [onToast]);
-  return <section className="mb-7 grid gap-4 lg:grid-cols-[1.4fr_1fr]"><article className="rounded-2xl border border-champagne-400/20 bg-gradient-to-r from-forest-800/5 to-champagne-400/5 p-5"><div className="flex items-start justify-between gap-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.2em] text-forest-400">Today's briefing</p><h2 className="mt-2 font-display text-2xl text-forest-950">A focused clinical day.</h2><p className="mt-2 max-w-xl text-sm leading-relaxed text-forest-600">6 visits scheduled. 2 intake forms pending. 1 follow-up flagged for review.</p></div><span className="grid h-11 w-11 place-items-center rounded-2xl border border-champagne-400/25 bg-champagne-400/10 text-forest-700">▤</span></div><button type="button" onClick={() => setBriefingOpen((value) => !value)} className="mt-5 rounded-full text-xs font-bold text-forest-600 underline-offset-4 hover:text-champagne-600 hover:underline">{briefingOpen ? "Close full briefing" : "View full briefing"}</button><AnimatePresence>{briefingOpen && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden"><p className="mt-4 border-t border-forest-900/8 pt-4 text-sm leading-7 text-forest-700">The morning queue is weighted toward preventive medicine. Confirm the two unsigned intake forms before noon, then review the flagged follow-up after the 14:30 consultation. The mock briefing endpoint is ready to be replaced with GET /api/briefings.</p></motion.div>}</AnimatePresence></article><article className="rounded-2xl border border-forest-900/10 bg-white/60 p-5 backdrop-blur-xl"><div className="flex items-center justify-between"><div><p className="text-[10px] font-bold uppercase tracking-[0.2em] text-forest-400">Visit tools</p><p className="mt-1 text-sm font-semibold text-forest-950">Complete & issue prescription</p></div><span className={`h-2.5 w-2.5 rounded-full ${completed ? "bg-emerald-500" : "bg-champagne-400"}`} /></div><AnimatePresence mode="wait">{completed ? <motion.div key="done" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mt-4 rounded-xl bg-emerald-500/10 p-3 text-xs font-semibold text-emerald-700">Visit completed and prescription issued.</motion.div> : <motion.div key="form" className="mt-4 space-y-3"><textarea aria-label="Prescription text" value={prescription} onChange={(event) => setPrescription(event.target.value)} placeholder="Prescription or follow-up note" className="min-h-[84px] w-full rounded-xl border border-forest-900/10 bg-white/70 p-3 text-xs text-forest-900 outline-none focus:ring-2 focus:ring-champagne-400/50" /><button type="button" onClick={() => { setCompleted(true); onToast?.("Visit completed"); }} className="w-full rounded-full bg-champagne-400 px-4 py-2.5 text-xs font-bold text-forest-950 transition hover:bg-champagne-300">Complete & issue prescription</button></motion.div>}</AnimatePresence><div className="mt-4 border-t border-forest-900/8 pt-4"><label className="flex cursor-pointer items-center justify-between gap-3 text-xs font-semibold text-forest-600"><span>{uploading ? "Uploading inline document…" : uploaded ? "Document uploaded" : "Upload inline prescription"}</span><input type="file" className="sr-only" onChange={async (event) => { if (!event.target.files?.[0]) return; setUploading(true); await new Promise((resolve) => setTimeout(resolve, 650)); setUploading(false); setUploaded(true); onToast?.("Upload complete"); }} /><span className="rounded-full border border-forest-900/10 px-3 py-1.5 text-[11px]">{uploaded ? "✓ Ready" : "Choose file"}</span></label>{uploading && <div className="mt-2 h-1 overflow-hidden rounded-full bg-forest-900/10"><motion.div className="h-full bg-champagne-400" initial={{ width: "0%" }} animate={{ width: "100%" }} transition={{ duration: 0.65 }} /></div>}</div></article></section>;
+  const [error, setError] = useState<string | null>(null);
+
+  const activeApts = appointments.filter(
+    (a) => a.status === "upcoming" || a.status === "in-progress"
+  );
+
+  useEffect(() => {
+    if (!selectedAptId && activeApts[0]?.id) {
+      setSelectedAptId(activeApts[0].id);
+    }
+  }, [activeApts, selectedAptId]);
+
+  useEffect(() => {
+    let active = true;
+    fetchTodayBriefing(todayKey)
+      .then((b) => {
+        if (active && b?.summary_text) setBriefingText(b.summary_text);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const todayCount = appointments.filter((a) => a.date === todayKey && a.status !== "cancelled").length;
+  const inProgressCount = appointments.filter((a) => a.status === "in-progress").length;
+
+  const handleComplete = async () => {
+    if (!selectedAptId || !prescription.trim() || completing) return;
+    setCompleting(true);
+    setError(null);
+    try {
+      await completeAppointmentApi(selectedAptId, prescription.trim(), []);
+      setCompleted(true);
+      setPrescription("");
+      onToast?.("Visit completed and prescription issued.");
+      await onRefresh?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not complete appointment.");
+    } finally {
+      setCompleting(false);
+    }
+  };
+
+  return (
+    <section className="mb-7 grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+      <article className="glass rounded-3xl p-5 sm:p-6">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-sage-dim">
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  connected ? "bg-mint shadow-[0_0_8px_rgba(142,211,176,0.8)]" : "bg-gold"
+                }`}
+              />
+              {connected ? "Portal Pusher · Live" : "Today's briefing"}
+            </p>
+            <h2 className="mt-2 font-display text-2xl text-alabaster">A focused clinical day.</h2>
+            <p className="mt-2 max-w-xl text-sm leading-relaxed text-sage">
+              {todayCount} visit{todayCount === 1 ? "" : "s"} today · {activeApts.length} active queue ·{" "}
+              {inProgressCount} intake ready.
+            </p>
+          </div>
+          <span className="grid h-11 w-11 place-items-center rounded-2xl border border-gold/25 bg-gold/10 text-gold-soft">
+            ▤
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setBriefingOpen((value) => !value)}
+          className="mt-4 min-h-[44px] rounded-full text-xs font-bold text-gold-soft underline-offset-4 hover:underline"
+        >
+          {briefingOpen ? "Close briefing details" : "View clinical briefing"}
+        </button>
+        <AnimatePresence>
+          {briefingOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden"
+            >
+              <p className="mt-3 border-t border-white/10 pt-3 text-sm leading-7 text-sage">
+                {briefingText ||
+                  "Morning and afternoon visits are synced from live patient records. Select any patient card below to inspect encrypted AI-parsed intake summaries before consultation."}
+              </p>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </article>
+
+      <article className="glass rounded-3xl p-5 sm:p-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-sage-dim">
+              Quick Complete
+            </p>
+            <p className="mt-1 text-sm font-semibold text-alabaster">Complete visit & issue Rx</p>
+          </div>
+          <span className={`h-2.5 w-2.5 rounded-full ${completed ? "bg-mint" : "bg-gold"}`} />
+        </div>
+
+        <AnimatePresence mode="wait">
+          {completed ? (
+            <motion.div
+              key="done"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="mt-4 space-y-3 rounded-xl border border-mint/25 bg-mint/10 p-3.5 text-xs font-semibold text-mint"
+            >
+              <p>Visit marked COMPLETED & prescription saved to history.</p>
+              <button
+                type="button"
+                onClick={() => setCompleted(false)}
+                className="min-h-[36px] rounded-full border border-mint/30 px-3 text-[11px] text-alabaster"
+              >
+                Complete another
+              </button>
+            </motion.div>
+          ) : (
+            <motion.div key="form" className="mt-4 space-y-3">
+              {activeApts.length > 0 ? (
+                <select
+                  aria-label="Appointment to complete"
+                  value={selectedAptId}
+                  onChange={(e) => setSelectedAptId(e.target.value)}
+                  className="field-input min-h-[44px] py-2 text-xs"
+                >
+                  {activeApts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.date} · {a.time} — {a.notes || a.type}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="text-xs text-sage-dim">No active upcoming appointments right now.</p>
+              )}
+              <textarea
+                aria-label="Prescription text"
+                value={prescription}
+                onChange={(event) => setPrescription(event.target.value)}
+                placeholder="Clinical prescription / follow-up instructions"
+                className="field-input min-h-[84px] text-xs"
+              />
+              {error && <p className="text-xs font-medium text-crimson">{error}</p>}
+              <button
+                type="button"
+                disabled={completing || !selectedAptId || !prescription.trim()}
+                onClick={() => void handleComplete()}
+                className="btn-gold min-h-[44px] w-full text-xs uppercase tracking-[0.14em]"
+              >
+                {completing ? "Saving…" : "Complete & issue prescription"}
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </article>
+    </section>
+  );
 }

@@ -1,12 +1,41 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { SERVICES, formatFee } from "@/lib/data";
+import { formatFee } from "@/lib/data";
+import { request } from "@/lib/client-api";
 import { SITE_SCENE, setScene } from "@/lib/scene";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { useToast } from "@/components/providers/ToastProvider";
 import type { ServiceItem } from "@/lib/types";
+
+type PublicServiceDto = {
+  id: string;
+  name: string;
+  department: string;
+  duration: string;
+  fee: number;
+  prep_instructions?: string | null;
+};
+
+function mapService(s: PublicServiceDto, idx: number): ServiceItem {
+  const dept = (s.department || "General").trim();
+  const mode: ServiceItem["mode"] = dept.toLowerCase().includes("home")
+    ? "At-home"
+    : dept.toLowerCase().includes("tele")
+      ? "Telehealth"
+      : "In-clinic";
+  return {
+    id: s.id,
+    index: String(idx + 1).padStart(2, "0"),
+    name: s.name,
+    category: dept,
+    description: s.prep_instructions || `Clinical ${dept.toLowerCase()} consultation and follow-up.`,
+    duration: s.duration || "45 min",
+    mode,
+    fee: Number(s.fee || 0),
+    feeNote: "per consult",
+  };
+}
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -18,16 +47,11 @@ const MODE_TINT: Record<ServiceItem["mode"], string> = {
 };
 
 function ServiceRow({ service, index }: { service: ServiceItem; index: number }) {
-  const { user, openAuth } = useAuth();
-  const { toast } = useToast();
+  const { user, openAuth, triggerTransition } = useAuth();
 
   const book = () => {
     if (user) {
-      toast({
-        kind: "success",
-        title: "Booking request received",
-        message: `${service.name} (${service.feeNote}): the concierge desk will confirm shortly.`,
-      });
+      triggerTransition(`/patient/?kind=service&id=${encodeURIComponent(service.id)}`);
     } else {
       openAuth({ mode: "login", intent: "book" });
     }
@@ -76,13 +100,13 @@ function ServiceRow({ service, index }: { service: ServiceItem; index: number })
               {formatFee(service.fee)}
             </p>
             <p className="mt-1 text-[0.6rem] font-bold uppercase tracking-[0.2em] text-alabaster/35">
-              mock · {service.feeNote}
+              {service.feeNote}
             </p>
           </div>
           <button
             type="button"
             onClick={book}
-            className="btn btn-gold shimmer-sweep px-6 py-3.5 text-[0.72rem] uppercase tracking-[0.14em]"
+            className="btn btn-gold shimmer-sweep min-h-[44px] px-6 py-3.5 text-[0.72rem] uppercase tracking-[0.14em]"
           >
             Book this service
           </button>
@@ -93,8 +117,26 @@ function ServiceRow({ service, index }: { service: ServiceItem; index: number })
 }
 
 export function ServicesClient() {
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const rows = await request<PublicServiceDto[]>("/api/v1/public/services");
+      setServices(Array.isArray(rows) ? rows.map(mapService) : []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to load clinical services.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     setScene(SITE_SCENE);
+    void load();
   }, []);
 
   return (
@@ -123,21 +165,31 @@ export function ServicesClient() {
       </motion.div>
 
       {/* List */}
-      <div className="mt-14 space-y-5 pb-6">
-        {SERVICES.map((s, i) => (
+      <div className="mt-14 space-y-5 pb-12">
+        {loading && (
+          <div className="space-y-4">
+            {[1, 2, 3].map((k) => (
+              <div key={k} className="glass h-36 animate-pulse rounded-[26px]" />
+            ))}
+          </div>
+        )}
+        {!loading && error && (
+          <div className="glass rounded-[26px] p-8 text-center">
+            <p className="text-sm text-alabaster/75">{error}</p>
+            <button type="button" onClick={() => void load()} className="btn btn-gold mt-4 min-h-[44px] px-6 py-2.5 text-xs uppercase tracking-[0.14em]">
+              Retry loading services
+            </button>
+          </div>
+        )}
+        {!loading && !error && services.length === 0 && (
+          <div className="glass rounded-[26px] p-8 text-center text-sm text-alabaster/60">
+            No active clinical services are published right now.
+          </div>
+        )}
+        {!loading && !error && services.map((s, i) => (
           <ServiceRow key={s.id} service={s} index={i} />
         ))}
       </div>
-
-      <motion.p
-        initial={{ opacity: 0 }}
-        whileInView={{ opacity: 1 }}
-        viewport={{ once: true }}
-        transition={{ duration: 1 }}
-        className="pb-4 pt-6 text-center text-[0.7rem] font-semibold uppercase tracking-[0.28em] text-alabaster/30"
-      >
-        All fees are mock values for the Phase 1 & 2 concept build
-      </motion.p>
     </div>
   );
 }

@@ -20,5 +20,11 @@ from .models import (
     MagicTokenState,
     Checklist,
     ChecklistItem,
+    ClinicalService,
+    clinical_service_doctors,
+    ServiceRecord,
+    ServiceRecordStatus,
+    ServiceType,
+    TimeSlot,
     generate_ref_code,
 )

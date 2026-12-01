@@ -20,7 +20,11 @@ from api.export import router as export_router
 from api.settings import router as settings_router
 from api.patients import router as patients_router
 from api.cron_api import router as cron_router
+from api.intake import router as intake_router
+from api.lives import router as lives_router
 from api.webhooks_admin import router as webhooks_admin_router
+from webhooks.calendly import router as calendly_webhook_router
+from webhooks.gmail import router as gmail_webhook_router
 from core.middleware import setup_security_middleware
 from config.settings import settings
 from utils.alerts import notify_startup
@@ -56,7 +60,9 @@ setup_security_middleware(app)
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    return JSONResponse(status_code=400, content={'detail': 'Bad Request: invalid input'})
+    first_err = exc.errors()[0] if exc.errors() else {}
+    msg = first_err.get("msg", "Invalid input")
+    return JSONResponse(status_code=422, content={'detail': str(msg)})
 
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
@@ -88,7 +94,11 @@ app.include_router(export_router, tags=['Data Export API'])
 app.include_router(settings_router, tags=['Settings API'])
 app.include_router(patients_router, tags=['Patients API'])
 app.include_router(cron_router, tags=['Cron Execution'])
+app.include_router(intake_router, tags=['Intake API'])
+app.include_router(lives_router)
 app.include_router(webhooks_admin_router, tags=['Admin Webhooks'])
+app.include_router(calendly_webhook_router, prefix='/webhooks', tags=['Webhooks'])
+app.include_router(gmail_webhook_router, prefix='/webhooks', tags=['Webhooks'])
 
 
 @app.get('/health')

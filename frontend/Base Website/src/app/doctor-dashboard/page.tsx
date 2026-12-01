@@ -1,10 +1,15 @@
-import type { Metadata } from "next";
-import { DoctorDashboardClient } from "@/components/dashboard/DoctorDashboardClient";
+"use client";
 
-export const metadata: Metadata = {
-  title: "Doctor Dashboard · Aurelis",
-};
+import { useEffect } from "react";
 
 export default function DoctorDashboardPage() {
-  return <DoctorDashboardClient />;
+  useEffect(() => {
+    window.location.replace("/doctor/");
+  }, []);
+
+  return (
+    <main className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center px-6 text-center text-alabaster/75">
+      <p className="text-sm">Redirecting to Doctor Portal…</p>
+    </main>
+  );
 }

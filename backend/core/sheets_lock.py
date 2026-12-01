@@ -10,6 +10,7 @@ On Windows (dev/bootstrap only — Plan A's deployment target is Linux) we fall 
 to `msvcrt.locking` so tests don't depend on POSIX-only modules. The semantics are
 the same: process-wide exclusive lock, auto-released on file close or process exit.
 """
+import asyncio
 import contextlib
 import os
 import pathlib
@@ -18,6 +19,15 @@ from core.config import settings
 from core.logging import get_logger
 
 logger = get_logger("sheets_lock")
+_ASYNC_LOCK: asyncio.Lock | None = None
+
+
+def _get_async_lock() -> asyncio.Lock:
+    global _ASYNC_LOCK
+    if _ASYNC_LOCK is None:
+        _ASYNC_LOCK = asyncio.Lock()
+    return _ASYNC_LOCK
+
 
 # Ensure parent dir exists for the lock file on first use.
 def _ensure_lock_dir():
@@ -31,19 +41,14 @@ def _ensure_lock_dir():
 
 @contextlib.asynccontextmanager
 async def sheets_write_lock():
-    """Async context manager. Acquires an exclusive OS-level lock around the
-    enclosed block. Usage:
-
-        async with sheets_write_lock():
-            await sheets_client.upsert_appointment(...)
-    """
-    import asyncio
-    loop = asyncio.get_event_loop()
-    await loop.run_in_executor(None, _acquire_blocking)
-    try:
-        yield
-    finally:
-        await loop.run_in_executor(None, _release_blocking)
+    """Async context manager. Acquires an in-process asyncio.Lock + OS-level file lock."""
+    async with _get_async_lock():
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, _acquire_blocking)
+        try:
+            yield
+        finally:
+            await loop.run_in_executor(None, _release_blocking)
 
 
 # We hold the file handle in module state so the lock survives the duration of the

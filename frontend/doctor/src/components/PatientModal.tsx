@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   motion,
   useMotionValue,
@@ -22,6 +22,7 @@ UploadCloud,
   X,
 } from "lucide-react";
 import { useWorkspace } from "../lib/store";
+import { fetchIntakeSummary } from "../lib/backend";
 import {
   assessCompliance,
   fmtIssued,
@@ -59,6 +60,25 @@ export default function PatientModal({
   const prescription = prescriptions.find((p) => p.patientId === patient.id);
   const { ck, rx } = assessCompliance(appointment.status, checklist, prescription);
   const next = nextAppointment(appointments, patient.id, appointment.id);
+  const [intake, setIntake] = useState<Awaited<ReturnType<typeof fetchIntakeSummary>> | null>(null);
+  const [intakeStatus, setIntakeStatus] = useState<"loading" | "loaded" | "empty">("loading");
+
+  useEffect(() => {
+    let active = true;
+    setIntakeStatus("loading");
+    fetchIntakeSummary(appointment.id)
+      .then((res) => {
+        if (!active) return;
+        setIntake(res);
+        setIntakeStatus("loaded");
+      })
+      .catch(() => {
+        if (active) setIntakeStatus("empty");
+      });
+    return () => {
+      active = false;
+    };
+  }, [appointment.id]);
 
   /* esc + scroll lock */
   useEffect(() => {
@@ -261,6 +281,41 @@ export default function PatientModal({
                         {appointment.notes}
                       </p>
                     )}
+
+                    <div className="mt-4 rounded-xl border border-white/[0.07] bg-forest-950/35 p-3.5 text-xs">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.2em] text-sage-dim">
+                        <span>Decrypted Intake Summary</span>
+                        {intakeStatus === "loaded" && intake && (
+                          <span className="text-mint">{intake.completeness_score}% complete</span>
+                        )}
+                      </div>
+                      {intakeStatus === "loading" && (
+                        <p className="mt-1.5 text-sage-dim">Decrypting clinical summary…</p>
+                      )}
+                      {intakeStatus === "empty" && (
+                        <p className="mt-1.5 text-sage-dim">Patient intake not yet submitted.</p>
+                      )}
+                      {intakeStatus === "loaded" && intake && (
+                        <div className="mt-2 space-y-1 text-sage">
+                          <p>
+                            <span className="font-semibold text-alabaster">Chief complaint: </span>
+                            {intake.chief_complaint}
+                          </p>
+                          {intake.current_medications.length > 0 && (
+                            <p>
+                              <span className="font-semibold text-alabaster">Medications: </span>
+                              {intake.current_medications.join(", ")}
+                            </p>
+                          )}
+                          {intake.allergies.length > 0 && (
+                            <p>
+                              <span className="font-semibold text-crimson">Allergies: </span>
+                              {intake.allergies.join(", ")}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
                     {/* quick document links */}
                     <div className="mt-4 flex flex-wrap gap-2 border-t border-white/[0.07] pt-4">

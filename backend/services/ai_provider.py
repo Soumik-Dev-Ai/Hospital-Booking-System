@@ -10,6 +10,7 @@ Features:
   - Circuit breaker via core.circuit_breaker
 """
 import asyncio
+import contextvars
 import json
 import time
 import httpx
@@ -20,6 +21,7 @@ from core.logging import get_logger
 from core.metrics import metrics
 
 logger = get_logger("ai_provider")
+_last_model_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("ai_last_model", default="")
 
 SYSTEM_PROMPT = """You are a strictly administrative clinical intake parser. Your only job is to organize the patient's own words into a fixed JSON schema. You must never diagnose, interpret symptoms, or provide medical advice.
 
@@ -65,8 +67,9 @@ class AIProvider:
 
     @property
     def configured(self) -> bool:
-        if hasattr(self, '_configured_override'):
-            return self._configured_override
+        override = getattr(self, "_configured_override", None)
+        if override is not None:
+            return bool(override)
         # Model is dynamically resolved if empty/auto; base_url and api_key are sufficient
         return bool(self.base_url and self.api_key)
 
@@ -158,7 +161,6 @@ class AIProvider:
             headers["X-Title"] = "patient-intake"
 
         for candidate in candidates:
-            self.last_model_used = candidate
             body = {
                 "model": candidate,
                 "messages": [
@@ -186,7 +188,7 @@ class AIProvider:
                         continue
                     resp.raise_for_status()
                     data = resp.json()
-                    return data["choices"][0]["message"]["content"]
+                    return data["choices"][0]["message"]["content"], candidate
             except Exception as e:
                 last_exception = e
                 continue
@@ -198,16 +200,20 @@ class AIProvider:
     async def parse_intake(self, raw_reply_text: str) -> IntakeSummary:
         start = time.perf_counter()
         try:
-            raw = await self._chat_complete(raw_reply_text)
+            chat_res = await self._chat_complete(raw_reply_text)
+            if isinstance(chat_res, tuple):
+                raw, model_used = chat_res
+            else:
+                raw, model_used = chat_res, self.model
+            _last_model_ctx.set(model_used)
             raw = raw.strip()
-            # json_schema mode guarantees valid JSON — no fence stripping needed.
             parsed = json.loads(raw)
             summary = IntakeSummary.model_validate(parsed)
             metrics.increment(f"ai.{self.name}.success")
             logger.info(
                 "ai_parse_success",
                 provider=self.name,
-                model=getattr(self, "last_model_used", self.model),
+                model=model_used,
                 completeness=summary.completeness_score,
             )
             return summary
@@ -311,8 +317,13 @@ async def parse_intake_with_fallback(raw_reply_text: str):
             continue
         for attempt in range(1, attempts + 1):
             try:
-                summary = await provider.parse_intake(raw_reply_text)
-                return summary, provider.name, getattr(provider, "last_model_used", provider.model)
+                tok = _last_model_ctx.set(provider.model)
+                try:
+                    summary = await provider.parse_intake(raw_reply_text)
+                    model_used = _last_model_ctx.get() or provider.model
+                finally:
+                    _last_model_ctx.reset(tok)
+                return summary, provider.name, model_used
             except Exception as e:
                 last_err = e
                 logger.warning("ai_provider_retry", provider=provider.name,

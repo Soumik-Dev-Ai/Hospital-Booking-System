@@ -54,17 +54,12 @@ function PillarPopout({
   pillar: CarePillar;
   onClose: () => void;
 }) {
-  const { user, openAuth } = useAuth();
-  const { toast } = useToast();
+  const { user, openAuth, triggerTransition } = useAuth();
 
   const book = () => {
     onClose();
     if (user) {
-      toast({
-        kind: "success",
-        title: "Service request placed",
-        message: `${pillar.title}: our concierge desk will confirm within the hour.`,
-      });
+      triggerTransition(`/patient/?kind=service&pillar=${encodeURIComponent(pillar.id)}`);
     } else {
       openAuth({ mode: "login", intent: "book" });
     }
@@ -150,7 +145,7 @@ function PillarPopout({
               <p className="mt-1 font-display text-[1.9rem] leading-none text-gold-soft">
                 {formatFee(pillar.fee)}
                 <span className="ml-2 align-middle text-[0.66rem] font-sans font-bold uppercase tracking-[0.2em] text-alabaster/40">
-                  mock · per consult
+                  per consult
                 </span>
               </p>
             </div>
@@ -173,7 +168,7 @@ function PillarPopout({
 
 export function HomeClient() {
   const router = useRouter();
-  const { openAuth } = useAuth();
+  const { user, openAuth, triggerTransition } = useAuth();
   const [active, setActive] = useState<CarePillar | null>(null);
 
   useEffect(() => {
@@ -225,7 +220,11 @@ export function HomeClient() {
             type="button"
             onClick={() => {
               pingBackend();
-              openAuth({ mode: "login", intent: "book" });
+              if (user) {
+                triggerTransition("/patient/");
+              } else {
+                openAuth({ mode: "login", intent: "book" });
+              }
             }}
             className="btn btn-gold shimmer-sweep px-8 py-4 text-[0.78rem] uppercase tracking-[0.16em]"
           >
@@ -359,7 +358,7 @@ export function HomeClient() {
             <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
               <button
                 type="button"
-                onClick={() => openAuth({ mode: "login", intent: "book" })}
+                onClick={() => (user ? triggerTransition("/patient/") : openAuth({ mode: "login", intent: "book" }))}
                 className="btn btn-gold px-8 py-4 text-[0.78rem] uppercase tracking-[0.16em]"
               >
                 Book Appointment

@@ -69,6 +69,14 @@ export interface Prescription {
   ref: string;
 }
 
+export interface DoctorProfile {
+  name: string;
+  title: string;
+  specialty: string;
+  clinic: string;
+  hue: number;
+}
+
 /* ----------------------------- helpers ---------------------------- */
 
 const pad = (n: number) => String(n).padStart(2, "0");

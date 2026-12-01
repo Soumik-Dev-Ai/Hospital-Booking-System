@@ -10,5 +10,3 @@ node_modules/
 .venv/
 venv/
 *.log
-alembic/versions/*.py
-!alembic/versions/.gitkeep

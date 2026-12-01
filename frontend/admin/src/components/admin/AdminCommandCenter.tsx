@@ -1,19 +1,21 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildMockData, type ComplianceItem } from "@/lib/mock";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ComplianceItem, MockData } from "@/lib/mock";
+import { ApiError, getStoredSession, logoutSession, type StoredSession } from "@/lib/api";
 import { loadAdminData } from "@/lib/backend";
+import { useLiveUpdates } from "@/lib/useLiveUpdates";
 import { cn, formatDate } from "@/lib/utils";
 import { DoctorOversight } from "./DoctorOversight";
 import { PatientTracking } from "./PatientTracking";
 import { ServicesBookings } from "./ServicesBookings";
 import { OperationsSuite } from "./OperationsSuite";
+import { StaffAuthGate } from "./StaffAuthGate";
 import {
   CalendarIcon,
   CheckCircleIcon,
   ClipboardIcon,
-  LeafIcon,
   StethoscopeIcon,
 } from "./ui/icons";
 import { Avatar, Kicker } from "./ui/primitives";
@@ -26,16 +28,26 @@ interface Toast {
   message: string;
 }
 
+function emptyData(todayISO: string): MockData {
+  return {
+    anchor: todayISO,
+    patients: [],
+    doctors: [],
+    services: [],
+    appointments: [],
+    items: [],
+    bookings: [],
+  };
+}
+
 export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
-  const fallbackData = useMemo(() => buildMockData(todayISO), [todayISO]);
-  const [data, setData] = useState(fallbackData);
-  useEffect(() => {
-    setData(fallbackData);
-    loadAdminData(fallbackData).then(setData).catch(() => undefined);
-  }, [fallbackData]);
+  const [session, setSession] = useState<StoredSession | null>(() => getStoredSession());
+  const [data, setData] = useState<MockData>(() => emptyData(todayISO));
+  const [items, setItems] = useState<ComplianceItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("patients");
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [items, setItems] = useState<ComplianceItem[]>(data.items);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastSeq = useRef(0);
 
@@ -46,6 +58,78 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
       setToasts((t) => t.filter((toast) => toast.id !== id));
     }, 3200);
   }, []);
+
+  const refresh = useCallback(async (silent = false) => {
+    const active = getStoredSession();
+    if (!active || active.user.role !== "admin") return;
+    if (!silent) setLoading(true);
+    setLoadError(null);
+    try {
+      const next = await loadAdminData(todayISO);
+      setData(next);
+      setItems(next.items);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setSession(null);
+      } else if (!silent) {
+        setLoadError(err instanceof Error ? err.message : "Unable to load live admin telemetry.");
+      }
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [todayISO]);
+
+  useEffect(() => {
+    if (session?.user.role === "admin") {
+      void refresh(false);
+    }
+  }, [session, refresh]);
+
+  const { connected } = useLiveUpdates(session?.user.role === "admin", (ev) => {
+    notify(`Live update · ${String(ev.type).replace(/\./g, " ")}`);
+    void refresh(true);
+  });
+
+  if (!session) {
+    return <StaffAuthGate onAuthenticated={setSession} />;
+  }
+
+  if (session.user.role !== "admin") {
+    const dest = session.user.role === "doctor" ? "/doctor/" : "/patient/";
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-alabaster-100 px-4 text-ink-900">
+        <div className="w-full max-w-md rounded-3xl border border-forest-900/12 bg-white/85 p-8 text-center shadow-2xl backdrop-blur-xl">
+          <p className="text-[11px] font-bold uppercase tracking-[0.26em] text-champagne-500">
+            Admin Authorization Required
+          </p>
+          <h1 className="mt-3 font-display text-2xl font-semibold text-forest-950">
+            Signed in as {session.user.role}
+          </h1>
+          <p className="mt-2 text-sm text-ink-600">
+            Admin Command Center requires administrator privileges. Open your portal or sign out.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <a
+              href={dest}
+              className="inline-flex min-h-[44px] items-center rounded-full bg-forest-900 px-5 text-xs font-bold uppercase tracking-[0.14em] text-alabaster-50"
+            >
+              Open {session.user.role} portal
+            </a>
+            <button
+              type="button"
+              onClick={async () => {
+                await logoutSession();
+                setSession(null);
+              }}
+              className="min-h-[44px] rounded-full border border-forest-900/15 px-5 text-xs font-bold uppercase tracking-[0.14em] text-forest-800"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const openCompliance = items.filter((i) => i.status !== "closed").length;
 
@@ -155,16 +239,11 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
             {/* Top-Right Logout Button */}
             <button
               type="button"
-              onClick={() => {
-                try {
-                  window.localStorage.removeItem("aurelis.session.v1");
-                  window.localStorage.removeItem("admin_token");
-                  window.localStorage.removeItem("token");
-                  window.localStorage.removeItem("doctor_token");
-                } catch {}
-                window.location.href = "/";
+              onClick={async () => {
+                await logoutSession();
+                setSession(null);
               }}
-              className="flex items-center gap-1.5 rounded-full border border-warn-500/30 bg-warn-500/10 px-3 py-1.5 text-xs font-semibold text-warn-700 hover:bg-warn-500/20 transition-all cursor-pointer shadow-sm group"
+              className="flex min-h-[44px] items-center gap-1.5 rounded-full border border-warn-500/30 bg-warn-500/10 px-4 py-1.5 text-xs font-semibold text-warn-700 hover:bg-warn-500/20 transition-all cursor-pointer shadow-sm group"
               title="Sign out and return to Homepage"
             >
               <svg className="w-3.5 h-3.5 text-warn-600 group-hover:translate-x-0.5 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -193,12 +272,12 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
           </div>
           <div className="glass flex items-center gap-3.5 rounded-2xl px-4 py-3.5">
             <span className="relative flex h-2.5 w-2.5 shrink-0">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-forest-400 opacity-60" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-forest-600" />
+              <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${connected ? "bg-emerald-400" : "bg-forest-400"}`} />
+              <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${connected ? "bg-emerald-500" : "bg-forest-600"}`} />
             </span>
             <div>
               <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
-                Live operations
+                {connected ? "Portal Pusher · Live" : "Operations Sync"}
               </p>
               <p className="mt-0.5 text-sm font-semibold text-forest-800">
                 {formatDate(data.anchor)}
@@ -206,6 +285,27 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
             </div>
           </div>
         </div>
+
+        {loadError && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warn-500/40 bg-warn-50 px-5 py-3.5 text-sm text-warn-700">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="min-h-[44px] rounded-full bg-forest-900 px-4 text-xs font-bold uppercase tracking-[0.14em] text-alabaster-50"
+            >
+              Retry sync
+            </button>
+          </div>
+        )}
+
+        {loading && data.patients.length === 0 && data.appointments.length === 0 && !loadError && (
+          <div className="mb-6 grid gap-4 md:grid-cols-3">
+            <div className="h-28 animate-pulse rounded-2xl bg-forest-900/10" />
+            <div className="h-28 animate-pulse rounded-2xl bg-forest-900/10" />
+            <div className="h-28 animate-pulse rounded-2xl bg-forest-900/10" />
+          </div>
+        )}
 
         {/* ––––– Tabs ––––– */}
         <nav className="sticky top-4 z-40 mx-auto mb-10 flex w-fit max-w-full items-center rounded-full p-1 glass">

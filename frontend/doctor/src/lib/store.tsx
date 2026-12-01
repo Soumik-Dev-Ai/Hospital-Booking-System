@@ -2,28 +2,30 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { useEffect } from "react";
 import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
-import {
-  APPOINTMENTS,
-  DOCTOR,
-  INITIAL_CHECKLISTS,
-  INITIAL_PRESCRIPTIONS,
-  PATIENTS,
-  type Checklist,
-  type ChecklistItem,
-  type Medication,
-  type Prescription,
+import type {
+  Appointment,
+  Checklist,
+  ChecklistItem,
+  DoctorProfile,
+  Medication,
+  Patient,
+  Prescription,
 } from "./mock";
 import { cn } from "../utils/cn";
-import { fetchDoctorBundle } from "./backend";
-
-/* ------------------------------- types ------------------------------ */
+import { ApiError, type StoredSession } from "./api";
+import {
+  assignChecklistApi,
+  fetchDoctorBundle,
+  issuePrescriptionApi,
+} from "./backend";
+import { useLiveUpdates } from "./useLiveUpdates";
 
 export type TabId = "schedule" | "actions";
 
@@ -40,19 +42,24 @@ export interface Toast {
 }
 
 interface WorkspaceValue {
-  doctor: typeof DOCTOR;
-  patients: typeof PATIENTS;
-  appointments: typeof APPOINTMENTS;
+  doctor: DoctorProfile;
+  role: "doctor" | "admin";
+  patients: Patient[];
+  appointments: Appointment[];
   checklists: Checklist[];
   prescriptions: Prescription[];
   toasts: Toast[];
-  patientById: (id: string) => (typeof PATIENTS)[number] | undefined;
+  loading: boolean;
+  error: string | null;
+  connected: boolean;
+  refresh: () => Promise<void>;
+  patientById: (id: string) => Patient | undefined;
   pushToast: (t: Omit<Toast, "id">) => void;
   dismissToast: (id: number) => void;
   assignChecklist: (
     patientId: string,
     data: { title: string; items: Omit<ChecklistItem, "id" | "done">[] }
-  ) => void;
+  ) => Promise<void>;
   issuePrescription: (
     patientId: string,
     data: {
@@ -60,28 +67,36 @@ interface WorkspaceValue {
       medications: Omit<Medication, "id">[];
       notes?: string;
     }
-  ) => Prescription;
+  ) => Promise<Prescription>;
 }
 
-/* ------------------------------ context ----------------------------- */
-
 const WorkspaceCtx = createContext<WorkspaceValue | null>(null);
-
 const uid = () => Math.random().toString(36).slice(2, 9);
 
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const [appointments, setAppointments] = useState<typeof APPOINTMENTS>(APPOINTMENTS);
-  const [checklists, setChecklists] = useState<Checklist[]>(INITIAL_CHECKLISTS);
-  useEffect(() => { let active = true; fetchDoctorBundle().then(({ appointments: live }) => { if (active) setAppointments(live as typeof APPOINTMENTS); }).catch(() => undefined); return () => { active = false; }; }, []);
-  const [prescriptions, setPrescriptions] =
-    useState<Prescription[]>(INITIAL_PRESCRIPTIONS);
+export function WorkspaceProvider({
+  session,
+  onUnauthorized,
+  children,
+}: {
+  session: StoredSession;
+  onUnauthorized: () => void;
+  children: ReactNode;
+}) {
+  const [doctor, setDoctor] = useState<DoctorProfile>(() => ({
+    name: session.user.fullName || "Attending Physician",
+    title: session.user.role === "admin" ? "Director" : "MD",
+    specialty: "Concierge Medicine",
+    clinic: "Aurelis Clinical Suite",
+    hue: 155,
+  }));
+  const [patients, setPatients] = useState<Patient[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [checklists, setChecklists] = useState<Checklist[]>([]);
+  const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const toastId = useRef(0);
-
-  const patientById = useCallback(
-    (id: string) => PATIENTS.find((p) => p.id === id),
-    []
-  );
 
   const pushToast = useCallback((t: Omit<Toast, "id">) => {
     const id = ++toastId.current;
@@ -96,11 +111,63 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((x) => x.id !== id));
   }, []);
 
+  const refresh = useCallback(async () => {
+    setError(null);
+    try {
+      const bundle = await fetchDoctorBundle();
+      if (bundle.profile) setDoctor(bundle.profile);
+      setAppointments(bundle.appointments);
+      setPatients(bundle.patients);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Unable to load schedule.");
+    } finally {
+      setLoading(false);
+    }
+  }, [onUnauthorized]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const { connected } = useLiveUpdates(true, (event) => {
+    pushToast({
+      title: "Portal Pusher update",
+      body: String(event.type).replace(/\./g, " · "),
+      tone: "info",
+    });
+    void refresh();
+  });
+
+  const patientById = useCallback(
+    (id: string) => patients.find((p) => p.id === id),
+    [patients]
+  );
+
+  const activeAppointmentForPatient = useCallback(
+    (patientId: string) =>
+      appointments.find((a) => a.patientId === patientId && a.status !== "cancelled") ??
+      appointments.find((a) => a.patientId === patientId),
+    [appointments]
+  );
+
   const assignChecklist = useCallback<WorkspaceValue["assignChecklist"]>(
-    (patientId, data) => {
+    async (patientId, data) => {
       const patient = patientById(patientId);
+      const apt = activeAppointmentForPatient(patientId);
+      if (!apt) {
+        throw new Error("No appointment found for this patient.");
+      }
+      const res = await assignChecklistApi(apt.id, {
+        title: data.title,
+        assigned_for: doctor.name,
+        items: data.items.map((i) => ({ label: i.label, required: i.required })),
+      });
       const checklist: Checklist = {
-        id: `CL-${uid()}`,
+        id: String(res.id ?? `CL-${uid()}`),
         patientId,
         title: data.title,
         status: "pending",
@@ -118,22 +185,38 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ]);
       pushToast({
         title: "Checklist assigned",
-        body: patient
-          ? `${data.title} · ${patient.name}`
-          : `${data.title} · patient`,
+        body: patient ? `${data.title} · ${patient.name}` : data.title,
         tone: "success",
       });
     },
-    [patientById, pushToast]
+    [activeAppointmentForPatient, doctor.name, patientById, pushToast]
   );
 
-  const issuePrescription = useCallback<
-    WorkspaceValue["issuePrescription"]
-  >(
-    (patientId, data) => {
+  const issuePrescription = useCallback<WorkspaceValue["issuePrescription"]>(
+    async (patientId, data) => {
       const patient = patientById(patientId);
+      const apt = activeAppointmentForPatient(patientId);
+      if (!apt) {
+        throw new Error("No active appointment found for this patient.");
+      }
+      const primary = data.medications[0] ?? {
+        name: data.fileName || "Clinical Prescription",
+        dosage: "As directed",
+        frequency: "1× daily",
+        duration: "30 days",
+      };
+      const summaryMeds = data.medications
+        .map((m) => `${m.name} (${m.dosage} ${m.frequency} for ${m.duration})`)
+        .join("; ");
+      const res = await issuePrescriptionApi(apt.id, {
+        medication_name: primary.name,
+        dosage: primary.dosage || "As directed",
+        frequency: primary.frequency,
+        duration: primary.duration,
+        notes: [summaryMeds, data.notes].filter(Boolean).join(" — ") || undefined,
+      });
       const rx: Prescription = {
-        id: `RX-${uid()}`,
+        id: String(res.id ?? `RX-${uid()}`),
         patientId,
         fileName: data.fileName,
         medications: data.medications.map((m) => ({
@@ -142,7 +225,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         })),
         notes: data.notes,
         issuedAt: new Date().toISOString(),
-        ref: `RX-${new Date().getFullYear()}-${1000 + Math.floor(Math.random() * 9000)}`,
+        ref: `RX-${String(res.id ?? uid()).slice(0, 6).toUpperCase()}`,
       };
       setPrescriptions((prev) => [
         ...prev.filter((p) => p.patientId !== patientId),
@@ -150,21 +233,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ]);
       pushToast({
         title: "Prescription issued",
-        body: patient ? `${patient.name} · ${data.fileName}` : data.fileName,
+        body: patient ? `${patient.name} · ${primary.name}` : primary.name,
         tone: "success",
       });
       return rx;
     },
-    [patientById, pushToast]
+    [activeAppointmentForPatient, patientById, pushToast]
   );
 
   const value: WorkspaceValue = {
-    doctor: DOCTOR,
-    patients: PATIENTS,
+    doctor,
+    role: session.user.role === "admin" ? "admin" : "doctor",
+    patients,
     appointments,
     checklists,
     prescriptions,
     toasts,
+    loading,
+    error,
+    connected,
+    refresh,
     patientById,
     pushToast,
     dismissToast,
@@ -172,9 +260,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     issuePrescription,
   };
 
-  return (
-    <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>
-  );
+  return <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>;
 }
 
 export function useWorkspace() {
@@ -182,8 +268,6 @@ export function useWorkspace() {
   if (!ctx) throw new Error("useWorkspace must be used inside WorkspaceProvider");
   return ctx;
 }
-
-/* ---------------------------- toast stack --------------------------- */
 
 const TOAST_ICONS = {
   success: <CheckCircle2 size={17} className="text-mint" />,
@@ -221,9 +305,7 @@ export function ToastStack() {
               <span className="block text-[13px] font-semibold text-alabaster">
                 {t.title}
               </span>
-              {t.body && (
-                <span className="mt-0.5 block text-xs text-sage">{t.body}</span>
-              )}
+              {t.body && <span className="mt-0.5 block text-xs text-sage">{t.body}</span>}
             </span>
           </motion.button>
         ))}
@@ -231,5 +313,3 @@ export function ToastStack() {
     </div>
   );
 }
-
-

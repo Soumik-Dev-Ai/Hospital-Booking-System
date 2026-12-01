@@ -10,20 +10,18 @@ import {
   deleteLiveStaffUser,
   fetchLiveDoctors,
   createLiveDoctor,
+  deleteLiveDoctor,
+  fetchLiveSettings,
+  saveLiveSettings,
+  overrideAppointment,
+  forceCancelAppointment,
   downloadLiveAuditCsv,
+  type LiveClinicSettings,
   type LiveSystemHealth,
   type LiveAuditLog,
-  type LiveStaffUser,
-  type LiveDoctor,
 } from "@/lib/api";
 
 type Tab = "audit" | "health" | "settings" | "staff" | "doctors";
-
-const auditSeed = [
-  { t: "Today · 09:42", actor: "Dr. Lena Ortiz", action: "checklist.submitted", entity: "CL-2041", detail: "Pre-visit intake marked complete" },
-  { t: "Today · 09:18", actor: "Aurelis System", action: "appointment.created", entity: "APT-8842", detail: "New concierge consultation scheduled" },
-  { t: "Yesterday · 16:05", actor: "Amelia Hartwell", action: "record.viewed", entity: "REC-442", detail: "Imaging vault opened" },
-];
 
 const pill = "inline-flex items-center rounded-full bg-forest-600/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-forest-700 ring-1 ring-forest-600/15";
 
@@ -32,52 +30,45 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
   const [filter, setFilter] = useState("all");
   const [loading, setLoading] = useState(false);
 
-  // System Health state
   const [liveHealth, setLiveHealth] = useState<LiveSystemHealth | null>(null);
-
-  // Audit Logs state
   const [dbLogs, setDbLogs] = useState<LiveAuditLog[]>([]);
-
-  // Staff and Doctors state
-  const [staff, setStaff] = useState<Array<{ id?: string; name: string; email: string; role: string }>>([
-    { name: "Admin Master", email: "hospitalbookingsystem.0512@gmail.com", role: "ADMIN" },
-    { name: "Dr. Lena Ortiz", email: "lena@aurelis.example", role: "DOCTOR" },
-  ]);
-
-  const [doctors, setDoctors] = useState<Array<{ id?: string; name: string; email: string; specialty: string; fee: string }>>([
-    { name: "Dr. Adrian Vale", email: "adrian@aurelis.example", specialty: "Internal Medicine", fee: "$240" },
-    { name: "Dr. Priya Nair", email: "priya@aurelis.example", specialty: "Cardiology", fee: "$280" },
-  ]);
+  const [staff, setStaff] = useState<Array<{ id?: string; name: string; email: string; role: string }>>([]);
+  const [doctors, setDoctors] = useState<Array<{ id?: string; name: string; email: string; specialty: string; fee: string }>>([]);
+  const [selectedAptId, setSelectedAptId] = useState("");
 
   const [modal, setModal] = useState<"staff" | "doctor" | null>(null);
-  const [draft, setDraft] = useState({ name: "", email: "", role: "DOCTOR", specialty: "", fee: "$240" });
-  const [settings, setSettings] = useState({
-    clinic: "Aurelis Concierge Medicine",
-    timezone: "America/Los_Angeles",
-    email: "care@aurelis.example",
-    phone: "+1 (415) 555-0184",
+  const [draft, setDraft] = useState({
+    name: "",
+    email: "",
+    role: "DOCTOR",
+    password: "",
+    doctorId: "",
+    specialty: "",
+    fee: "$240",
+  });
+  const [clinicSettings, setClinicSettings] = useState<LiveClinicSettings>({
+    warning_hours_before: 48,
+    reminder_hours_before: 24,
+    compliance_threshold_pct: 60,
+    daily_cron_time: "07:00",
+    dry_run_mode: false,
   });
 
-  // Fetch real data on mount
   useEffect(() => {
     let mounted = true;
 
     async function loadLiveData() {
-      // 1. Health
-      const healthData = await fetchLiveSystemHealth();
-      if (mounted && healthData) {
-        setLiveHealth(healthData);
-      }
-
-      // 2. Audit logs
-      const logsData = await fetchLiveAuditLogs();
-      if (mounted && logsData && logsData.length > 0) {
-        setDbLogs(logsData);
-      }
-
-      // 3. Staff users from DB
-      const staffData = await fetchLiveStaffUsers();
-      if (mounted && staffData && staffData.length > 0) {
+      const [healthData, logsData, staffData, docData, settingsData] = await Promise.all([
+        fetchLiveSystemHealth(),
+        fetchLiveAuditLogs(),
+        fetchLiveStaffUsers(),
+        fetchLiveDoctors(),
+        fetchLiveSettings(),
+      ]);
+      if (!mounted) return;
+      if (healthData) setLiveHealth(healthData);
+      if (logsData) setDbLogs(logsData);
+      if (staffData) {
         setStaff(
           staffData.map((s) => ({
             id: s.id,
@@ -87,10 +78,7 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
           }))
         );
       }
-
-      // 4. Doctors from DB
-      const docData = await fetchLiveDoctors();
-      if (mounted && docData && docData.length > 0) {
+      if (docData) {
         setDoctors(
           docData.map((d) => ({
             id: d.id,
@@ -101,18 +89,19 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
           }))
         );
       }
+      if (settingsData) setClinicSettings(settingsData);
     }
 
-    loadLiveData();
+    void loadLiveData();
     return () => {
       mounted = false;
     };
   }, []);
 
-  // Compute table rows from DB logs + fallback seed
   const displayLogs = useMemo(() => {
-    if (dbLogs.length > 0) {
-      return dbLogs.map((log) => ({
+    return dbLogs.map((log) => {
+      const meta = log.metadata ?? log.details;
+      return {
         t: new Date(log.created_at).toLocaleString([], {
           month: "short",
           day: "numeric",
@@ -122,10 +111,9 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
         actor: log.actor_type || "ADMIN",
         action: log.action,
         entity: `${log.entity_type} · ${log.entity_id?.slice(0, 8) || ""}`,
-        detail: log.details ? JSON.stringify(log.details) : "Database state verified",
-      }));
-    }
-    return auditSeed;
+        detail: meta ? JSON.stringify(meta) : "Recorded event",
+      };
+    });
   }, [dbLogs]);
 
   const visibleLogs = useMemo(
@@ -230,6 +218,8 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
           email: draft.email,
           full_name: draft.name,
           role: draft.role,
+          password: draft.password || "ClinicStaff!2026",
+          doctor_id: draft.role === "DOCTOR" ? draft.doctorId || doctors[0]?.id || null : null,
         });
         setStaff((x) => [
           ...x,
@@ -237,9 +227,8 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
         ]);
         onToast(`Staff user ${draft.name} persisted to database`);
       } catch (err: any) {
-        // Fallback local persistence if server rejects or not authenticated
-        setStaff((x) => [...x, { name: draft.name, email: draft.email, role: draft.role }]);
-        onToast(`Staff user added: ${draft.name}`);
+        onToast(err instanceof Error ? err.message : "Failed to create staff user");
+        return;
       }
     } else {
       try {
@@ -262,15 +251,12 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
         ]);
         onToast(`Doctor ${draft.name} persisted to database`);
       } catch (err: any) {
-        setDoctors((x) => [
-          ...x,
-          { name: draft.name, email: draft.email, specialty: draft.specialty || "General Medicine", fee: draft.fee },
-        ]);
-        onToast(`Doctor profile added: ${draft.name}`);
+        onToast(err instanceof Error ? err.message : "Failed to create doctor profile");
+        return;
       }
     }
 
-    setDraft({ name: "", email: "", role: "DOCTOR", specialty: "", fee: "$240" });
+    setDraft({ name: "", email: "", role: "DOCTOR", password: "", doctorId: "", specialty: "", fee: "$240" });
     setModal(null);
   };
 
@@ -403,13 +389,31 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-forest-900/8 bg-white/50 p-3 shadow-sm">
-                <span className="mr-2 text-xs font-semibold text-forest-700">Selected appointment override:</span>
+                <span className="mr-2 text-xs font-semibold text-forest-700">Appointment override:</span>
+                <input
+                  type="text"
+                  value={selectedAptId}
+                  onChange={(e) => setSelectedAptId(e.target.value)}
+                  placeholder="Appointment UUID (from Bookings tab)"
+                  className="min-h-[44px] min-w-[220px] flex-1 rounded-xl border border-forest-900/12 bg-white px-3 text-xs text-forest-950"
+                />
                 <motion.button
                   whileHover={{ scale: 1.04 }}
                   whileTap={{ scale: 0.96 }}
                   type="button"
-                  onClick={() => onToast("Appointment marked compliant and logged to audit trail")}
-                  className="rounded-full bg-emerald-500/10 px-3.5 py-1.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-500/20 hover:bg-emerald-500/20 transition"
+                  onClick={async () => {
+                    if (!selectedAptId.trim()) {
+                      onToast("Enter an appointment UUID first");
+                      return;
+                    }
+                    try {
+                      await overrideAppointment(selectedAptId.trim(), "mark_compliant", "Verified by admin console");
+                      onToast("Appointment marked compliant and logged to audit trail");
+                    } catch (e) {
+                      onToast(e instanceof Error ? e.message : "Override failed");
+                    }
+                  }}
+                  className="min-h-[44px] rounded-full bg-emerald-500/10 px-4 py-1.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-500/20 hover:bg-emerald-500/20 transition"
                 >
                   Mark compliant
                 </motion.button>
@@ -417,8 +421,19 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                   whileHover={{ scale: 1.04 }}
                   whileTap={{ scale: 0.96 }}
                   type="button"
-                  onClick={() => onToast("Cancellation prevented and policy updated")}
-                  className="rounded-full bg-amber-500/10 px-3.5 py-1.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-500/20 hover:bg-amber-500/20 transition"
+                  onClick={async () => {
+                    if (!selectedAptId.trim()) {
+                      onToast("Enter an appointment UUID first");
+                      return;
+                    }
+                    try {
+                      await overrideAppointment(selectedAptId.trim(), "prevent_cancellation", "Protected by admin console");
+                      onToast("Cancellation prevented and policy updated");
+                    } catch (e) {
+                      onToast(e instanceof Error ? e.message : "Override failed");
+                    }
+                  }}
+                  className="min-h-[44px] rounded-full bg-amber-500/10 px-4 py-1.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-500/20 hover:bg-amber-500/20 transition"
                 >
                   Prevent cancellation
                 </motion.button>
@@ -426,12 +441,19 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                   whileHover={{ scale: 1.04 }}
                   whileTap={{ scale: 0.96 }}
                   type="button"
-                  onClick={() => {
-                    if (window.confirm("Are you sure? This action will be logged in the database audit trail.")) {
+                  onClick={async () => {
+                    if (!selectedAptId.trim()) {
+                      onToast("Enter an appointment UUID first");
+                      return;
+                    }
+                    try {
+                      await forceCancelAppointment(selectedAptId.trim());
                       onToast("Appointment force-cancelled and audit event persisted");
+                    } catch (e) {
+                      onToast(e instanceof Error ? e.message : "Force-cancel failed");
                     }
                   }}
-                  className="rounded-full bg-red-500/10 px-3.5 py-1.5 text-[11px] font-semibold text-red-700 ring-1 ring-red-500/20 hover:bg-red-500/20 transition"
+                  className="min-h-[44px] rounded-full bg-red-500/10 px-4 py-1.5 text-[11px] font-semibold text-red-700 ring-1 ring-red-500/20 hover:bg-red-500/20 transition"
                 >
                   Force cancel
                 </motion.button>
@@ -473,35 +495,74 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
           {/* TAB 3: SETTINGS */}
           {tab === "settings" && (
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
-                onToast("Clinic configuration saved successfully");
+                try {
+                  const saved = await saveLiveSettings(clinicSettings);
+                  setClinicSettings(saved);
+                  onToast("Clinic configuration saved to database");
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : "Failed to save clinic settings");
+                }
               }}
               className="grid gap-4 sm:grid-cols-2"
             >
-              {(
-                [
-                  ["clinic", "Clinic Name"],
-                  ["timezone", "Timezone"],
-                  ["email", "Contact Email"],
-                  ["phone", "Contact Phone"],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key} className="text-xs font-semibold text-forest-700">
-                  {label}
-                  <input
-                    value={settings[key]}
-                    onChange={(e) => setSettings({ ...settings, [key]: e.target.value })}
-                    className="mt-1.5 w-full rounded-xl border border-forest-900/10 bg-white/80 px-4 py-3 text-sm text-forest-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-forest-600/20"
-                  />
-                </label>
-              ))}
+              <label className="text-xs font-semibold text-forest-700">
+                Warning Hours Before Visit
+                <input
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={clinicSettings.warning_hours_before}
+                  onChange={(e) => setClinicSettings({ ...clinicSettings, warning_hours_before: Number(e.target.value) })}
+                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-forest-900/10 bg-white/80 px-4 py-2.5 text-sm text-forest-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+                />
+              </label>
+              <label className="text-xs font-semibold text-forest-700">
+                Reminder Hours Before Visit
+                <input
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={clinicSettings.reminder_hours_before}
+                  onChange={(e) => setClinicSettings({ ...clinicSettings, reminder_hours_before: Number(e.target.value) })}
+                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-forest-900/10 bg-white/80 px-4 py-2.5 text-sm text-forest-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+                />
+              </label>
+              <label className="text-xs font-semibold text-forest-700">
+                Compliance Threshold (%)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={clinicSettings.compliance_threshold_pct}
+                  onChange={(e) => setClinicSettings({ ...clinicSettings, compliance_threshold_pct: Number(e.target.value) })}
+                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-forest-900/10 bg-white/80 px-4 py-2.5 text-sm text-forest-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+                />
+              </label>
+              <label className="text-xs font-semibold text-forest-700">
+                Daily Cron Time (UTC HH:MM)
+                <input
+                  value={clinicSettings.daily_cron_time}
+                  onChange={(e) => setClinicSettings({ ...clinicSettings, daily_cron_time: e.target.value })}
+                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-forest-900/10 bg-white/80 px-4 py-2.5 text-sm text-forest-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+                />
+              </label>
+              <label className="flex items-center gap-2.5 text-xs font-semibold text-forest-700 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={clinicSettings.dry_run_mode}
+                  onChange={(e) => setClinicSettings({ ...clinicSettings, dry_run_mode: e.target.checked })}
+                  className="h-4 w-4 rounded border-forest-900/20"
+                />
+                Dry-run mode (suppress outbound automated cancellations)
+              </label>
               <div className="sm:col-span-2 pt-2">
                 <motion.button
                   whileHover={{ scale: 1.02 }}
                   whileTap={{ scale: 0.98 }}
                   type="submit"
-                  className="rounded-full bg-forest-950 px-6 py-2.5 text-xs font-bold text-alabaster-50 shadow-md shadow-forest-950/20"
+                  className="min-h-[44px] rounded-full bg-forest-950 px-6 py-2.5 text-xs font-bold text-alabaster-50 shadow-md shadow-forest-950/20"
                 >
                   Save Changes
                 </motion.button>
@@ -596,7 +657,26 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                     <p className="mt-1 text-xs text-forest-600">
                       {x.specialty} · <span className="font-semibold text-forest-800">{x.fee}</span>
                     </p>
-                    <p className="mt-2 text-xs text-forest-400 font-mono">{x.email}</p>
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <p className="text-xs text-forest-400 font-mono">{x.email}</p>
+                      {x.id && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await deleteLiveDoctor(x.id!);
+                              setDoctors((d) => d.filter((doc) => doc.id !== x.id));
+                              onToast(`Doctor ${x.name} deactivated`);
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : "Failed to deactivate doctor");
+                            }
+                          }}
+                          className="min-h-[36px] rounded-full border border-red-500/20 bg-red-500/10 px-3 text-[11px] font-semibold text-red-700"
+                        >
+                          Deactivate
+                        </button>
+                      )}
+                    </div>
                   </motion.article>
                 ))}
               </div>
@@ -660,16 +740,47 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                   />
                 </div>
                 {modal === "staff" ? (
-                  <div>
-                    <label className="text-[11px] font-bold uppercase text-forest-600 tracking-wider">Role Scope</label>
-                    <select
-                      value={draft.role}
-                      onChange={(e) => setDraft({ ...draft, role: e.target.value })}
-                      className="mt-1 w-full rounded-xl border border-forest-900/12 bg-white/90 px-4 py-2.5 text-sm text-forest-900 focus:outline-none focus:ring-2 focus:ring-forest-600/20"
-                    >
-                      <option value="ADMIN">ADMIN (Full Console Access)</option>
-                      <option value="DOCTOR">DOCTOR (Clinical Desk Access)</option>
-                    </select>
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-[11px] font-bold uppercase text-forest-600 tracking-wider">Role Scope</label>
+                      <select
+                        value={draft.role}
+                        onChange={(e) => setDraft({ ...draft, role: e.target.value })}
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-forest-900/12 bg-white/90 px-4 py-2.5 text-sm text-forest-900 focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+                      >
+                        <option value="ADMIN">ADMIN (Full Console Access)</option>
+                        <option value="DOCTOR">DOCTOR (Clinical Desk Access)</option>
+                      </select>
+                    </div>
+                    {draft.role === "DOCTOR" && doctors.length > 0 && (
+                      <div>
+                        <label className="text-[11px] font-bold uppercase text-forest-600 tracking-wider">Linked Doctor Profile</label>
+                        <select
+                          value={draft.doctorId || doctors[0]?.id || ""}
+                          onChange={(e) => setDraft({ ...draft, doctorId: e.target.value })}
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-forest-900/12 bg-white/90 px-4 py-2.5 text-sm text-forest-900 focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+                        >
+                          {doctors.map((d) => (
+                            <option key={d.id || d.email} value={d.id || ""}>
+                              {d.name} ({d.specialty})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    <div>
+                      <label className="text-[11px] font-bold uppercase text-forest-600 tracking-wider">Initial Password</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        maxLength={72}
+                        placeholder="Min 8 chars"
+                        value={draft.password}
+                        onChange={(e) => setDraft({ ...draft, password: e.target.value })}
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-forest-900/12 bg-white/90 px-4 py-2.5 text-sm text-forest-900 focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+                      />
+                    </div>
                   </div>
                 ) : (
                   <>

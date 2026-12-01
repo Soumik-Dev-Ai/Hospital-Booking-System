@@ -1,42 +1,130 @@
-const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
-export function getAuthToken(): string | null {
+const SESSION_KEY = "aurelis.session.v1";
+const LEGACY_KEYS = ["aurelis_token", "aurelis_role", "aurelis_name", "admin_token", "token", "doctor_token"];
+
+export type StoredSession = {
+  token: string;
+  user: {
+    id: string;
+    fullName: string;
+    accountName: string;
+    email: string;
+    role: "patient" | "doctor" | "admin";
+  };
+};
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function getStoredSession(): StoredSession | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = localStorage.getItem("aurelis.session.v1");
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed?.token) return parsed.token;
-    }
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredSession;
+    return parsed?.token ? parsed : null;
   } catch {
-    // fallback
+    return null;
   }
+}
+
+export function setStoredSession(session: StoredSession): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    localStorage.setItem("aurelis_token", session.token);
+    localStorage.setItem("aurelis_role", session.user.role);
+    localStorage.setItem("aurelis_name", session.user.fullName);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearAuthStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(SESSION_KEY);
+    for (const k of LEGACY_KEYS) localStorage.removeItem(k);
+  } catch {
+    // ignore
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  const session = getStoredSession();
+  clearAuthStorage();
+  if (session?.token) {
+    await fetch(`${API_BASE}/api/v1/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.token}` },
+      keepalive: true,
+    }).catch(() => {});
+  }
+}
+
+export function getAuthToken(): string | null {
+  const s = getStoredSession();
+  if (s?.token) return s.token;
+  if (typeof window === "undefined") return null;
   return localStorage.getItem("aurelis_token");
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function apiFetch<T>(path: string, options: RequestInit = {}, timeoutMs = 20000): Promise<T> {
   const token = getAuthToken();
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
-  if (token) {
+  if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  if (response.status === 401) {
-    if (typeof window !== "undefined") {
-      localStorage.removeItem("aurelis.session.v1");
-      localStorage.removeItem("aurelis_token");
-      window.location.href = "/";
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+    const raw = await response.text();
+    let parsed: unknown = null;
+    try {
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch {
+      parsed = raw;
     }
-    throw new Error("Session expired");
+
+    if (response.status === 401) {
+      clearAuthStorage();
+      throw new ApiError("Session expired. Please sign in again.", 401);
+    }
+
+    if (!response.ok) {
+      const msg =
+        typeof parsed === "object" && parsed && "detail" in parsed
+          ? String((parsed as { detail?: unknown }).detail)
+          : String(parsed || response.statusText || `HTTP ${response.status}`);
+      throw new ApiError(msg, response.status);
+    }
+
+    return parsed as T;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiError("Server waking up or request timed out. Please retry.", 504);
+    }
+    throw new ApiError("Unable to reach server. Please retry.", 503);
+  } finally {
+    window.clearTimeout(timer);
   }
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(errText || `HTTP ${response.status}`);
-  }
-  return response.json() as Promise<T>;
 }
 
 export interface LiveSystemHealth {
@@ -61,7 +149,8 @@ export interface LiveAuditLog {
   action: string;
   entity_type: string;
   entity_id: string;
-  details?: Record<string, any>;
+  metadata?: Record<string, any> | null;
+  details?: Record<string, any> | null;
 }
 
 export interface LiveStaffUser {
@@ -82,11 +171,18 @@ export interface LiveDoctor {
   price_per_visit?: number | null;
 }
 
+export interface LiveClinicSettings {
+  warning_hours_before: number;
+  reminder_hours_before: number;
+  compliance_threshold_pct: number;
+  daily_cron_time: string;
+  dry_run_mode: boolean;
+}
+
 export async function fetchLiveSystemHealth(): Promise<LiveSystemHealth | null> {
   try {
     return await apiFetch<LiveSystemHealth>("/api/admin/system-health");
-  } catch (err) {
-    console.warn("fetchLiveSystemHealth failed, fallback to local status", err);
+  } catch {
     return null;
   }
 }
@@ -95,8 +191,7 @@ export async function fetchLiveAuditLogs(): Promise<LiveAuditLog[] | null> {
   try {
     const res = await apiFetch<{ items: LiveAuditLog[] }>("/api/audit-log?page=1&page_size=50");
     return res.items || [];
-  } catch (err) {
-    console.warn("fetchLiveAuditLogs failed", err);
+  } catch {
     return null;
   }
 }
@@ -104,8 +199,7 @@ export async function fetchLiveAuditLogs(): Promise<LiveAuditLog[] | null> {
 export async function fetchLiveStaffUsers(): Promise<LiveStaffUser[] | null> {
   try {
     return await apiFetch<LiveStaffUser[]>("/api/admin/staff-users");
-  } catch (err) {
-    console.warn("fetchLiveStaffUsers failed", err);
+  } catch {
     return null;
   }
 }
@@ -114,28 +208,29 @@ export async function createLiveStaffUser(payload: {
   email: string;
   full_name: string;
   role: string;
-  password?: string;
+  password: string;
+  doctor_id?: string | null;
 }): Promise<LiveStaffUser> {
   return await apiFetch<LiveStaffUser>("/api/admin/staff-users", {
     method: "POST",
     body: JSON.stringify({
-      email: payload.email,
-      full_name: payload.full_name,
+      email: payload.email.trim().toLowerCase(),
+      full_name: payload.full_name.trim(),
       role: payload.role,
-      password: payload.password || "TempPass123!@",
+      password: payload.password,
+      doctor_id: payload.role.toUpperCase() === "DOCTOR" ? payload.doctor_id || null : null,
     }),
   });
 }
 
 export async function deleteLiveStaffUser(userId: string): Promise<void> {
-  await apiFetch(`/api/admin/staff-users/${userId}`, { method: "DELETE" });
+  await apiFetch(`/api/admin/staff-users/${encodeURIComponent(userId)}`, { method: "DELETE" });
 }
 
 export async function fetchLiveDoctors(): Promise<LiveDoctor[] | null> {
   try {
     return await apiFetch<LiveDoctor[]>("/api/admin/doctors");
-  } catch (err) {
-    console.warn("fetchLiveDoctors failed", err);
+  } catch {
     return null;
   }
 }
@@ -149,11 +244,47 @@ export async function createLiveDoctor(payload: {
   return await apiFetch<LiveDoctor>("/api/admin/doctors", {
     method: "POST",
     body: JSON.stringify({
-      email: payload.email,
-      full_name: payload.full_name,
+      email: payload.email.trim().toLowerCase(),
+      full_name: payload.full_name.trim(),
       specialty: payload.specialty || "General Medicine",
       price_per_visit: payload.price_per_visit || 240,
     }),
+  });
+}
+
+export async function deleteLiveDoctor(doctorId: string): Promise<void> {
+  await apiFetch(`/api/admin/doctors/${encodeURIComponent(doctorId)}`, { method: "DELETE" });
+}
+
+export async function fetchLiveSettings(): Promise<LiveClinicSettings | null> {
+  try {
+    return await apiFetch<LiveClinicSettings>("/api/settings");
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLiveSettings(payload: LiveClinicSettings): Promise<LiveClinicSettings> {
+  return await apiFetch<LiveClinicSettings>("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function overrideAppointment(
+  appointmentId: string,
+  action: "mark_compliant" | "prevent_cancellation",
+  reason: string
+): Promise<void> {
+  await apiFetch(`/api/appointments/${encodeURIComponent(appointmentId)}/override`, {
+    method: "POST",
+    body: JSON.stringify({ action, reason }),
+  });
+}
+
+export async function forceCancelAppointment(appointmentId: string): Promise<void> {
+  await apiFetch(`/api/appointments/${encodeURIComponent(appointmentId)}/force-cancel`, {
+    method: "POST",
   });
 }
 
@@ -174,8 +305,7 @@ export async function downloadLiveAuditCsv(): Promise<boolean> {
     document.body.removeChild(a);
     window.URL.revokeObjectURL(url);
     return true;
-  } catch (err) {
-    console.warn("Server audit CSV failed, using fallback CSV generator", err);
+  } catch {
     return false;
   }
 }

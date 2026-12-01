@@ -22,16 +22,21 @@ class GmailClient:
         self._service = None
 
     def _get_service(self):
-        if self._service is None:
-            creds = Credentials(
-                token=None,
-                refresh_token=settings.gmail_refresh_token,
-                token_uri="https://oauth2.googleapis.com/token",
-                client_id=settings.gmail_client_id,
-                client_secret=settings.gmail_client_secret,
-            )
-            self._service = build("gmail", "v1", credentials=creds)
-        return self._service
+        if self._service is not None:
+            return self._service
+        return self._build_service()
+
+    def _build_service(self):
+        if not (settings.gmail_refresh_token and settings.gmail_client_id and settings.gmail_client_secret):
+            return None
+        creds = Credentials(
+            token=None,
+            refresh_token=settings.gmail_refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=settings.gmail_client_id,
+            client_secret=settings.gmail_client_secret,
+        )
+        return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
     async def send_email(self, to: str, subject: str, html_body: str, thread_id: str | None = None) -> str:
         from email.mime.text import MIMEText
@@ -48,6 +53,9 @@ class GmailClient:
 
         async def _inner():
             svc = self._get_service()
+            if svc is None:
+                logger.info("gmail_not_configured_skipped", to=to, subject=subject)
+                return "unconfigured-skipped"
             sent = await loop.run_in_executor(
                 None,
                 lambda: svc.users().messages().send(userId="me", body=body).execute(),
@@ -106,29 +114,30 @@ class GmailClient:
         )
 
     def decode_message_body(self, message: dict) -> str:
-        """Decode a Gmail message body, handling multipart and HTML fallback."""
+        """Recursively decode nested multipart Gmail message bodies, preferring text/plain."""
         payload = message.get("payload", {})
+        plain_parts: list[str] = []
+        html_parts: list[str] = []
 
-        # Multipart: prefer text/plain, fall back to text/html
-        if "parts" in payload:
-            for part in payload["parts"]:
-                if part.get("mimeType") == "text/plain":
-                    data = part.get("body", {}).get("data", "")
-                    if data:
-                        return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-            for part in payload["parts"]:
-                if part.get("mimeType") == "text/html":
-                    data = part.get("body", {}).get("data", "")
-                    if data:
-                        html = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-                        return _strip_html(html)
+        def _walk(part: dict) -> None:
+            mime = (part.get("mimeType") or "").lower()
+            data = part.get("body", {}).get("data", "")
+            if data and mime == "text/plain":
+                plain_parts.append(base64.urlsafe_b64decode(data).decode("utf-8", errors="replace"))
+            elif data and mime == "text/html":
+                html_parts.append(_strip_html(base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")))
+            for sub in part.get("parts", []) or []:
+                _walk(sub)
 
+        _walk(payload)
+        if plain_parts:
+            return "\n".join(plain_parts)
+        if html_parts:
+            return "\n".join(html_parts)
         data = payload.get("body", {}).get("data", "")
         if data:
             decoded = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
-            if payload.get("mimeType") == "text/html":
-                return _strip_html(decoded)
-            return decoded
+            return _strip_html(decoded) if (payload.get("mimeType") or "").lower() == "text/html" else decoded
         return ""
 
     def extract_ref_id(self, text: str) -> str | None:

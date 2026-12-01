@@ -79,6 +79,10 @@ INJECTION_PATTERNS: tuple[str, ...] = (
     "ignore previous instructions",
     "ignore all previous",
     "disregard previous instructions",
+    "forget previous",
+    "override instructions",
+    "act as system",
+    "bypass safety",
     "system prompt",
     "developer message",
     "you are now",
@@ -196,7 +200,8 @@ def sanitize_incoming_text(text: str | None) -> FirewallResult:
     matched = tuple(pattern for pattern in INJECTION_PATTERNS if pattern in normalized)
     sanitized = original
     for pattern in matched:
-        sanitized = re.sub(re.escape(pattern), "[redacted instruction]", sanitized, flags=re.IGNORECASE)
+        flex_regex = r"\s+".join(re.escape(tok) for tok in pattern.split())
+        sanitized = re.sub(flex_regex, "[redacted instruction]", sanitized, flags=re.IGNORECASE)
     return FirewallResult(safe=not matched, sanitized_text=sanitized, matched_patterns=matched)
 
 

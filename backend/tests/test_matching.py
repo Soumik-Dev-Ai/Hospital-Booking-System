@@ -68,11 +68,9 @@ class TestFindPatientByEmail:
         assert result == "john@example.com"
 
     def test_fuzzy_email_match(self):
-        result = find_patient_by_email(
-            "jhon@example.com",
-            ["john@example.com"],
-        )
-        assert result == "john@example.com"
+        # Emails require exact case-insensitive match (no fuzzy typo collision across patients)
+        assert find_patient_by_email("JOHN@example.com", ["john@example.com"]) == "john@example.com"
+        assert find_patient_by_email("jhon@example.com", ["john@example.com"]) is None
 
 
 class TestNormalizeName:

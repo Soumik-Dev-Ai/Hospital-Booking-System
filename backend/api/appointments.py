@@ -1,13 +1,20 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 
+from api.lives import broadcast_event
+
+from core.config import settings
 from core.database import get_db
-from core.security import require_admin
+from core.encryption import decrypt_text, encrypt_text
+from core.security import get_current_staff
+from core.sheets_lock import sheets_write_lock
 from core.logging import get_logger
+from services.calendar_client import calendar_client
 from models import (
     Appointment, AppointmentStatus, AuditLog, ActorType,
     Patient, Prescription, PrescriptionStatus,
@@ -22,6 +29,33 @@ from schemas.schemas import (
 router = APIRouter(prefix="/api/appointments", tags=["appointments"])
 logger = get_logger("api.appointments")
 
+_TERMINAL_CANCELLED = {AppointmentStatus.AUTO_CANCELLED, AppointmentStatus.CANCELLED_BY_PATIENT}
+
+
+def _parse_iso_dt(value: str, *, end_of_day: bool = False) -> datetime:
+    raw = value.strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid ISO date/datetime: {value}")
+    if end_of_day and len(raw) == 10:
+        dt = datetime.combine(dt.date(), time(23, 59, 59, 999999), tzinfo=timezone.utc)
+    elif dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _staff_actor(staff: dict) -> ActorType:
+    return ActorType.ADMIN if staff.get("role") == "admin" else ActorType.DOCTOR
+
+
+def _assert_staff_apt_access(apt: Appointment, staff: dict) -> None:
+    if staff.get("role") == "admin":
+        return
+    doc_id_str = staff.get("doctor_id")
+    if not doc_id_str or str(apt.doctor_id) != str(doc_id_str):
+        raise HTTPException(status_code=403, detail="Not authorized for this appointment")
+
 
 @router.get("", response_model=PaginatedResponse)
 async def list_appointments(
@@ -32,26 +66,35 @@ async def list_appointments(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    staff: dict = Depends(require_admin),
+    staff: dict = Depends(get_current_staff),
 ):
     query = select(Appointment)
     count_query = select(func.count(Appointment.id))
-    if doctor_id is not None:
+    if staff.get("role") != "admin":
+        doc_id_str = staff.get("doctor_id")
+        if not doc_id_str:
+            raise HTTPException(status_code=403, detail="Doctor profile not linked to staff account")
+        scoped_doc = uuid.UUID(str(doc_id_str))
+        query = query.where(Appointment.doctor_id == scoped_doc)
+        count_query = count_query.where(Appointment.doctor_id == scoped_doc)
+    elif doctor_id is not None:
         query = query.where(Appointment.doctor_id == doctor_id)
         count_query = count_query.where(Appointment.doctor_id == doctor_id)
     if status:
         try:
             s = AppointmentStatus(status)
-            query = query.where(Appointment.status == s)
-            count_query = count_query.where(Appointment.status == s)
         except ValueError:
-            pass
+            raise HTTPException(status_code=400, detail=f"Invalid appointment status: {status}")
+        query = query.where(Appointment.status == s)
+        count_query = count_query.where(Appointment.status == s)
     if from_date:
-        query = query.where(Appointment.scheduled_at >= datetime.fromisoformat(from_date))
-        count_query = count_query.where(Appointment.scheduled_at >= datetime.fromisoformat(from_date))
+        dt_from = _parse_iso_dt(from_date)
+        query = query.where(Appointment.scheduled_at >= dt_from)
+        count_query = count_query.where(Appointment.scheduled_at >= dt_from)
     if to_date:
-        query = query.where(Appointment.scheduled_at <= datetime.fromisoformat(to_date))
-        count_query = count_query.where(Appointment.scheduled_at <= datetime.fromisoformat(to_date))
+        dt_to = _parse_iso_dt(to_date, end_of_day=True)
+        query = query.where(Appointment.scheduled_at <= dt_to)
+        count_query = count_query.where(Appointment.scheduled_at <= dt_to)
 
     total = await db.scalar(count_query)
     query = query.order_by(Appointment.scheduled_at.desc()).offset((page - 1) * page_size).limit(page_size)
@@ -65,17 +108,21 @@ async def list_appointments(
 async def get_appointment(
     appointment_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    staff: dict = Depends(require_admin),
+    staff: dict = Depends(get_current_staff),
 ):
-    result = await db.execute(select(Appointment).where(Appointment.id == appointment_id))
+    result = await db.execute(
+        select(Appointment)
+        .options(selectinload(Appointment.patient), selectinload(Appointment.intake_submission))
+        .where(Appointment.id == appointment_id)
+    )
     apt = result.scalar_one_or_none()
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
-    await db.refresh(apt, ["patient", "intake_submission"])
+    _assert_staff_apt_access(apt, staff)
     # AuditLog on clinical data access (spec A.6).
     db.add(AuditLog(
         id=uuid.uuid4(),
-        actor_type=ActorType.DOCTOR,
+        actor_type=_staff_actor(staff),
         action="READ_APPOINTMENT",
         entity_type="Appointment",
         entity_id=apt.id,
@@ -105,12 +152,17 @@ async def override_appointment(
     appointment_id: uuid.UUID,
     body: AppointmentOverrideRequest,
     db: AsyncSession = Depends(get_db),
-    staff: dict = Depends(require_admin),
+    staff: dict = Depends(get_current_staff),
 ):
-    result = await db.execute(select(Appointment).where(Appointment.id == appointment_id))
+    result = await db.execute(
+        select(Appointment).where(Appointment.id == appointment_id).with_for_update()
+    )
     apt = result.scalar_one_or_none()
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
+    _assert_staff_apt_access(apt, staff)
+    if apt.status in _TERMINAL_CANCELLED or apt.status == AppointmentStatus.COMPLETED:
+        raise HTTPException(status_code=409, detail=f"Cannot override appointment in status {apt.status.value}")
 
     if body.action == "mark_compliant":
         apt.status = AppointmentStatus.COMPLIANT
@@ -125,7 +177,7 @@ async def override_appointment(
 
     audit = AuditLog(
         id=uuid.uuid4(),
-        actor_type=ActorType.DOCTOR,
+        actor_type=_staff_actor(staff),
         action=body.action,
         entity_type="Appointment",
         entity_id=apt.id,
@@ -142,18 +194,23 @@ async def override_appointment(
 async def force_cancel(
     appointment_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    staff: dict = Depends(require_admin),
+    staff: dict = Depends(get_current_staff),
 ):
-    result = await db.execute(select(Appointment).where(Appointment.id == appointment_id))
+    result = await db.execute(
+        select(Appointment).where(Appointment.id == appointment_id).with_for_update()
+    )
     apt = result.scalar_one_or_none()
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
+    _assert_staff_apt_access(apt, staff)
+    if apt.status == AppointmentStatus.COMPLETED:
+        raise HTTPException(status_code=409, detail="Cannot cancel a completed appointment")
 
     apt.status = AppointmentStatus.CANCELLED_BY_PATIENT
     apt.updated_at = datetime.now(timezone.utc)
     audit = AuditLog(
         id=uuid.uuid4(),
-        actor_type=ActorType.DOCTOR,
+        actor_type=_staff_actor(staff),
         action="FORCE_CANCEL",
         entity_type="Appointment",
         entity_id=apt.id,
@@ -161,6 +218,8 @@ async def force_cancel(
     )
     db.add(audit)
     await db.commit()
+    if apt.calendly_event_uuid and apt.calendly_event_uuid.startswith("gcal:"):
+        await calendar_client.delete_event(apt.calendly_event_uuid)
     return {"status": "ok"}
 
 
@@ -190,24 +249,31 @@ async def complete_appointment(
     appointment_id: uuid.UUID,
     body: AppointmentCompleteRequest,
     db: AsyncSession = Depends(get_db),
-    staff: dict = Depends(require_admin),
+    staff: dict = Depends(get_current_staff),
 ):
     """ACID transaction:
       1. Set Appointment.status = COMPLETED.
       2. Upsert Prescription (UNIQUE appointment_id) with prescription_text + checklist_tests.
       3. Append a timestamped entry to Patient.medical_history.
     After commit, fire sheets_client.upsert_appointment() with the new status."""
-    # ---- 1. Fetch Appointment + Patient (joined) ----
     result = await db.execute(
-        select(Appointment).where(Appointment.id == appointment_id)
+        select(Appointment)
+        .options(selectinload(Appointment.intake_submission))
+        .where(Appointment.id == appointment_id)
+        .with_for_update()
     )
     apt = result.scalar_one_or_none()
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
+    _assert_staff_apt_access(apt, staff)
     if apt.status == AppointmentStatus.COMPLETED:
         raise HTTPException(status_code=409, detail="Appointment already completed")
+    if apt.status in _TERMINAL_CANCELLED:
+        raise HTTPException(status_code=409, detail=f"Cannot complete appointment in status {apt.status.value}")
 
-    patient_result = await db.execute(select(Patient).where(Patient.id == apt.patient_id))
+    patient_result = await db.execute(
+        select(Patient).where(Patient.id == apt.patient_id).with_for_update()
+    )
     patient = patient_result.scalar_one_or_none()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -239,17 +305,19 @@ async def complete_appointment(
 
     # ---- 3. Append to Patient.medical_history ----
     entry = _format_medical_entry(body.prescription_text, body.checklist_tests, now)
-    if patient.medical_history:
-        patient.medical_history = patient.medical_history + _MEDICAL_HISTORY_SEP + entry
-    else:
-        patient.medical_history = entry
+    existing_history = decrypt_text(patient.medical_history) if patient.medical_history else ""
+    combined_history = f"{existing_history}{_MEDICAL_HISTORY_SEP}{entry}" if existing_history else entry
+    patient.medical_history = (
+        encrypt_text(combined_history) if settings.phi_encryption_key else combined_history
+    )
 
     # ---- 4. Set status + audit ----
     apt.status = AppointmentStatus.COMPLETED
     apt.updated_at = now
+    intake = apt.intake_submission
     db.add(AuditLog(
         id=uuid.uuid4(),
-        actor_type=ActorType.ADMIN,
+        actor_type=_staff_actor(staff),
         action="COMPLETE_APPOINTMENT",
         entity_type="Appointment",
         entity_id=apt.id,
@@ -270,44 +338,54 @@ async def complete_appointment(
         by=staff["email"],
     )
 
-    # ---- 6. Post-commit Sheets push (best-effort; non-fatal) ----
-    sheet_url: str | None = None
+    # ---- 6. Post-commit Sheets push (best-effort; non-fatal, locked) ----
     try:
         from services.sheets_client import sheets_client
         if sheets_client.configured:
-            await db.refresh(apt, ["patient"])
-            sheet_url = await sheets_client.upsert_appointment(
-                ref_code=apt.ref_code,
-                appointment_id=apt.id,
-                patient_name=apt.patient.full_name if apt.patient else "",
-                patient_email=apt.patient.email if apt.patient else "",
-                patient_phone=apt.patient.phone if apt.patient else None,
-                calendly_event_uuid=apt.calendly_event_uuid,
-                scheduled_at=apt.scheduled_at,
-                status=apt.status.value,
-                warning_sent_at=apt.warning_sent_at,
-                reminder_sent_at=apt.reminder_sent_at,
-                auto_cancelled_at=apt.auto_cancelled_at,
-                override_reason=apt.override_reason,
-                created_at=apt.created_at,
-                updated_at=apt.updated_at,
-                ai_provider=None,
-                ai_model=None,
-                completeness_score=None,
-                summary_link=None,
-            )
+            async with sheets_write_lock():
+                sheet_url = await sheets_client.upsert_appointment(
+                    ref_code=apt.ref_code,
+                    appointment_id=apt.id,
+                    patient_name=patient.full_name,
+                    patient_email=patient.email,
+                    patient_phone=patient.phone,
+                    calendly_event_uuid=apt.calendly_event_uuid,
+                    scheduled_at=apt.scheduled_at,
+                    status=apt.status.value,
+                    warning_sent_at=apt.warning_sent_at,
+                    reminder_sent_at=apt.reminder_sent_at,
+                    auto_cancelled_at=apt.auto_cancelled_at,
+                    override_reason=apt.override_reason,
+                    created_at=apt.created_at,
+                    updated_at=apt.updated_at,
+                    ai_provider=intake.ai_provider if intake else None,
+                    ai_model=intake.ai_model_version if intake else None,
+                    completeness_score=intake.completeness_score if intake else None,
+                    summary_link=intake.summary_doc_url if intake else None,
+                )
             logger.info(
                 "completion_sheets_push_ok",
                 appointment_id=str(apt.id),
                 sheet_url=sheet_url,
             )
     except Exception as sheets_err:
-        # Sheets sync failures must NOT roll back the medical record.
         logger.error(
             "completion_sheets_push_failed",
             appointment_id=str(apt.id),
             error=str(sheets_err),
         )
 
-    response = PrescriptionOut.model_validate(rx)
-    return response
+    await broadcast_event(
+        "appointment.completed",
+        {
+            "appointment_id": str(apt.id),
+            "prescription_id": str(rx.id),
+            "patient_id": str(apt.patient_id),
+            "patient_email": patient.email,
+            "doctor_id": str(apt.doctor_id) if apt.doctor_id else None,
+        },
+        doctor_id=str(apt.doctor_id) if apt.doctor_id else None,
+        patient_email=patient.email,
+    )
+
+    return PrescriptionOut.model_validate(rx)

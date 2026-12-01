@@ -17,22 +17,22 @@ const ROLE_LABEL: Record<Role, string> = {
 
 const ROLE_MENU: Record<Role, { icon: string; label: string }[]> = {
   patient: [
-    { icon: "â–ˆ", label: "Overview" },
-    { icon: "â–‰", label: "Appointments" },
+    { icon: "◆", label: "Overview" },
+    { icon: "▤", label: "Appointments" },
     { icon: "✦", label: "Care Team" },
-    { icon: "â–'", label: "Records Vault" },
+    { icon: "◈", label: "Records Vault" },
   ],
   doctor: [
-    { icon: "â–ˆ", label: "Schedule" },
-    { icon: "â–‰", label: "Queue" },
+    { icon: "◆", label: "Schedule" },
+    { icon: "▤", label: "Queue" },
     { icon: "✦", label: "Patients" },
-    { icon: "â–'", label: "Availability" },
+    { icon: "◈", label: "Availability" },
   ],
   admin: [
-    { icon: "â–ˆ", label: "Platform" },
-    { icon: "â–‰", label: "Members" },
+    { icon: "◆", label: "Platform" },
+    { icon: "▤", label: "Members" },
     { icon: "✦", label: "Revenue" },
-    { icon: "â–'", label: "Audit Log" },
+    { icon: "◈", label: "Audit Log" },
   ],
 };
 

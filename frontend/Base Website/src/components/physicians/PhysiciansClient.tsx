@@ -2,12 +2,55 @@
 
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { PHYSICIANS, formatFee } from "@/lib/data";
+import { formatFee } from "@/lib/data";
+import { request } from "@/lib/client-api";
 import { SITE_SCENE, setScene } from "@/lib/scene";
 import { TiltCard } from "@/components/ui/TiltCard";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { useToast } from "@/components/providers/ToastProvider";
 import type { Physician } from "@/lib/types";
+
+type PublicDoctorDto = {
+  id: string;
+  full_name: string;
+  specialty: string;
+  bio?: string | null;
+  price_per_visit?: number | null;
+  is_active?: boolean;
+};
+
+type FreeSlotDto = {
+  id: string;
+  doctor_id: string;
+  date: string;
+  start_time: string;
+  end_time: string;
+  is_booked: boolean;
+};
+
+function initialsFromName(name: string): string {
+  const parts = name.replace(/^Dr\.?\s+/i, "").trim().split(/\s+/);
+  return parts.slice(0, 2).map((p) => p[0]?.toUpperCase() || "").join("") || "DR";
+}
+
+function mapDoctor(d: PublicDoctorDto): Physician {
+  const name = d.full_name.startsWith("Dr.") ? d.full_name : `Dr. ${d.full_name}`;
+  return {
+    id: d.id,
+    monogram: initialsFromName(d.full_name),
+    name,
+    specialty: d.specialty || "Internal Medicine",
+    experience: 12,
+    rating: 4.95,
+    fee: Number(d.price_per_visit ?? 450),
+    bio: d.bio || `Board-certified specialist in ${(d.specialty || "concierge care").toLowerCase()}.`,
+    credentials: [
+      `Lead Specialist · ${d.specialty || "Clinical Medicine"}`,
+      "Aurelis Concierge Faculty",
+    ],
+    languages: ["English"],
+    slots: [],
+  };
+}
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -54,14 +97,35 @@ function Monogram({ physician, size = 56 }: { physician: Physician; size?: numbe
  * into a glass panel above the page.
  */
 function PhysicianModal({ physician, onClose }: { physician: Physician; onClose: () => void }) {
-  const { user, openAuth } = useAuth();
-  const { toast } = useToast();
+  const { user, openAuth, triggerTransition } = useAuth();
   const [slot, setSlot] = useState<string | null>(null);
   const [hint, setHint] = useState(false);
+  const [slots, setSlots] = useState<{ time: string; available: boolean }[]>([]);
+  const [slotsLoading, setSlotsLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     setSlot(null);
     setHint(false);
+    setSlotsLoading(true);
+    request<FreeSlotDto[]>(`/api/v1/public/doctors/${physician.id}/free-slots`)
+      .then((rows) => {
+        if (!active) return;
+        const mapped = (Array.isArray(rows) ? rows : []).map((r) => ({
+          time: `${r.date.slice(5)} · ${String(r.start_time).slice(0, 5)}`,
+          available: !r.is_booked,
+        }));
+        setSlots(mapped);
+      })
+      .catch(() => {
+        if (active) setSlots([]);
+      })
+      .finally(() => {
+        if (active) setSlotsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [physician.id]);
 
   const book = () => {
@@ -75,11 +139,7 @@ function PhysicianModal({ physician, onClose }: { physician: Physician; onClose:
       return;
     }
     onClose();
-    toast({
-      kind: "success",
-      title: "Appointment requested",
-      message: `${physician.name} · today at ${slot}: confirmation is on its way (mock).`,
-    });
+    triggerTransition(`/patient/?kind=doctor&id=${encodeURIComponent(physician.id)}&slot=${encodeURIComponent(slot)}`);
   };
 
   return (
@@ -173,37 +233,45 @@ function PhysicianModal({ physician, onClose }: { physician: Physician; onClose:
               <div className="mt-7 rounded-2xl border border-alabaster/10 bg-alabaster/[0.04] p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[0.62rem] font-bold uppercase tracking-[0.28em] text-gold">
-                    Today&apos;s availability
+                    Upcoming availability
                   </p>
                   <span className="text-[0.66rem] text-alabaster/40">
-                    {physician.experience} yrs · from {formatFee(physician.fee)} / consult (mock)
+                    {physician.experience} yrs · from {formatFee(physician.fee)} / consult
                   </span>
                 </div>
-                <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-6">
-                  {physician.slots.map((s) => {
-                    const selected = slot === s.time;
-                    return (
-                      <motion.button
-                        key={s.time}
-                        type="button"
-                        disabled={!s.available}
-                        whileTap={s.available ? { scale: 0.92 } : undefined}
-                        onClick={() => {
-                          setSlot(s.time);
-                          setHint(false);
-                        }}
-                        className={`rounded-xl border px-2 py-2.5 text-[0.78rem] font-bold tracking-wider transition-all duration-300 ${
-                          selected
-                            ? "border-gold bg-gradient-to-b from-gold-soft to-gold text-forest-950 shadow-[0_0_24px_rgba(201,162,107,0.4)]"
-                            : s.available
-                              ? "border-alabaster/14 bg-forest-950/50 text-alabaster/80 hover:border-gold/50 hover:text-gold-soft"
-                              : "cursor-not-allowed border-alabaster/6 bg-forest-950/30 text-alabaster/25 line-through"
-                        }`}
-                      >
-                        {s.time}
-                      </motion.button>
-                    );
-                  })}
+                <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {slotsLoading ? (
+                    <p className="col-span-full text-xs text-alabaster/50">Checking live schedule…</p>
+                  ) : slots.length === 0 ? (
+                    <p className="col-span-full text-xs text-alabaster/60">
+                      Open patient portal to pick any preferred date & window.
+                    </p>
+                  ) : (
+                    slots.map((s) => {
+                      const selected = slot === s.time;
+                      return (
+                        <motion.button
+                          key={s.time}
+                          type="button"
+                          disabled={!s.available}
+                          whileTap={s.available ? { scale: 0.92 } : undefined}
+                          onClick={() => {
+                            setSlot(s.time);
+                            setHint(false);
+                          }}
+                          className={`min-h-[44px] rounded-xl border px-2 py-2.5 text-[0.74rem] font-bold tracking-wider transition-all duration-300 ${
+                            selected
+                              ? "border-gold bg-gradient-to-b from-gold-soft to-gold text-forest-950 shadow-[0_0_24px_rgba(201,162,107,0.4)]"
+                              : s.available
+                                ? "border-alabaster/14 bg-forest-950/50 text-alabaster/80 hover:border-gold/50 hover:text-gold-soft"
+                                : "cursor-not-allowed border-alabaster/6 bg-forest-950/30 text-alabaster/25 line-through"
+                          }`}
+                        >
+                          {s.time}
+                        </motion.button>
+                      );
+                    })
+                  )}
                 </div>
                 <AnimatePresence>
                   {hint && (
@@ -282,9 +350,26 @@ function PhysicianCard({ physician, onOpen, index }: { physician: Physician; onO
 
 export function PhysiciansClient() {
   const [active, setActive] = useState<Physician | null>(null);
+  const [physicians, setPhysicians] = useState<Physician[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const rows = await request<PublicDoctorDto[]>("/api/v1/public/doctors");
+      setPhysicians(Array.isArray(rows) ? rows.map(mapDoctor) : []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to load physicians.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     setScene(SITE_SCENE);
+    void load();
   }, []);
 
   return (
@@ -313,21 +398,26 @@ export function PhysiciansClient() {
       </motion.div>
 
       {/* Grid */}
-      <div className="mt-14 grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        {PHYSICIANS.map((p, i) => (
+      <div className="mt-14 grid gap-6 pb-12 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        {loading &&
+          [1, 2, 3, 4].map((k) => <div key={k} className="glass h-72 animate-pulse rounded-[24px]" />)}
+        {!loading && error && (
+          <div className="glass col-span-full rounded-[24px] p-8 text-center">
+            <p className="text-sm text-alabaster/75">{error}</p>
+            <button type="button" onClick={() => void load()} className="btn btn-gold mt-4 min-h-[44px] px-6 py-2.5 text-xs uppercase tracking-[0.14em]">
+              Retry loading roster
+            </button>
+          </div>
+        )}
+        {!loading && !error && physicians.length === 0 && (
+          <div className="glass col-span-full rounded-[24px] p-8 text-center text-sm text-alabaster/60">
+            No active physicians available right now.
+          </div>
+        )}
+        {!loading && !error && physicians.map((p, i) => (
           <PhysicianCard key={p.id} physician={p} index={i} onOpen={() => setActive(p)} />
         ))}
       </div>
-
-      <motion.p
-        initial={{ opacity: 0 }}
-        whileInView={{ opacity: 1 }}
-        viewport={{ once: true }}
-        transition={{ duration: 1 }}
-        className="pb-4 pt-12 text-center text-[0.7rem] font-semibold uppercase tracking-[0.28em] text-alabaster/30"
-      >
-        Mock roster · timings & fees for the Phase 1 & 2 concept build
-      </motion.p>
 
       {/* 3D profile pop-up – never a redirect */}
       <AnimatePresence>

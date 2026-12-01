@@ -147,7 +147,7 @@ export function RangePicker({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.98 }}
             transition={{ type: "spring", stiffness: 380, damping: 30 }}
-            className="glass-deep absolute right-0 top-[calc(100%+12px)] z-50 w-[min(92vw,672px)] rounded-[26px] p-5"
+            className="glass-deep fixed left-4 right-4 top-28 z-50 rounded-[26px] p-5 sm:absolute sm:left-auto sm:right-0 sm:top-[calc(100%+12px)] sm:w-[min(92vw,672px)]"
           >
             {/* Presets */}
             <div className="mb-4 flex flex-wrap items-center gap-2">

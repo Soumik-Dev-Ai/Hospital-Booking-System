@@ -1,5 +1,8 @@
 import asyncio
 from logging.config import fileConfig
+from pathlib import Path
+import sys
+
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
@@ -9,18 +12,17 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-import sys
-from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from database.models import Base
-from core.config import settings
+from core.database import Base, _connect_args  # noqa: E402
+from core.config import settings  # noqa: E402
+import models  # noqa: E402, F401  -- registers all models on Base.metadata
 
 target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
-    url = settings.async_database_url
+    url = settings.get_async_db_url() if callable(settings.get_async_db_url) else str(settings.get_async_db_url)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -39,11 +41,13 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = settings.async_database_url
+    url = settings.get_async_db_url() if callable(settings.get_async_db_url) else str(settings.get_async_db_url)
+    configuration["sqlalchemy.url"] = url
     connectable = async_engine_from_config(
         configuration,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=_connect_args if "postgresql" in url else {},
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

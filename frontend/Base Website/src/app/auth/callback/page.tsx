@@ -1,132 +1,105 @@
-'use client';
+"use client";
 
-import { Suspense, useEffect, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { motion } from 'motion/react';
-import { useAuth, dashPath } from '@/components/providers/AuthProvider';
-import { Role } from '@/lib/types';
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { motion } from "motion/react";
+import { useAuth, dashPath } from "@/components/providers/AuthProvider";
+import { apiExchangeGoogleCode } from "@/lib/client-api";
+import type { Role } from "@/lib/types";
+
+const ALLOWED_ROLES = new Set<Role>(["patient", "doctor", "admin"]);
 
 function AuthCallbackContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { setAuthOpen } = useAuth();
-  const [status, setStatus] = useState<'processing' | 'success' | 'error'>('processing');
-  const [roleDest, setRoleDest] = useState<Role>('patient');
+  const { setAuthOpen, setSessionDirect } = useAuth();
+  const [status, setStatus] = useState<"processing" | "success" | "error">("processing");
+  const [errorMsg, setErrorMsg] = useState("Returning to home page...");
+  const [roleDest, setRoleDest] = useState<Role>("patient");
 
   useEffect(() => {
-    const token = searchParams.get('token');
-    const role = searchParams.get('role') as Role;
-    const name = searchParams.get('name');
+    const code = searchParams.get("code");
+    const errParam = searchParams.get("error");
 
-    if (!token || !role) {
-      setStatus('error');
-      setTimeout(() => router.push('/'), 3000);
-      return;
+    if (!code || errParam) {
+      setStatus("error");
+      setErrorMsg(errParam || "Authorization code missing or expired.");
+      const t = window.setTimeout(() => router.push("/"), 2600);
+      return () => window.clearTimeout(t);
     }
 
-    setRoleDest(role);
-    setStatus('success');
-    
-    if (typeof window !== 'undefined') {
-      const authUser = {
-        id: token,
-        fullName: name || 'Aurelis Member',
-        accountName: name || 'member',
-        email: '',
-        role: role,
-      };
-      const session = {
-        token: token,
-        user: authUser,
-      };
-      localStorage.setItem('aurelis.session.v1', JSON.stringify(session));
-      localStorage.setItem('aurelis_token', token);
-      localStorage.setItem('aurelis_role', role);
-      if (name) localStorage.setItem('aurelis_name', name);
-    }
-    setAuthOpen(false);
+    let cancelled = false;
+    apiExchangeGoogleCode(code)
+      .then((session) => {
+        if (cancelled) return;
+        const safeRole: Role = ALLOWED_ROLES.has(session.user.role) ? session.user.role : "patient";
+        setSessionDirect({ ...session, user: { ...session.user, role: safeRole } });
+        setAuthOpen(false);
+        setRoleDest(safeRole);
+        setStatus("success");
+        window.setTimeout(() => {
+          if (!cancelled) window.location.href = dashPath(safeRole);
+        }, 1200);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setStatus("error");
+        setErrorMsg(err instanceof Error ? err.message : "Authentication failed.");
+        window.setTimeout(() => router.push("/"), 2800);
+      });
 
-    // Wait for animation then redirect
-    setTimeout(() => {
-      window.location.href = dashPath(role);
-    }, 2500);
-  }, [searchParams, router, setAuthOpen]);
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, router, setAuthOpen, setSessionDirect]);
 
   return (
-    <div className="min-h-screen bg-[#050B08] flex items-center justify-center font-sans overflow-hidden">
+    <div className="flex min-h-screen items-center justify-center overflow-hidden bg-[#050B08] font-sans">
       <motion.div
-        initial={{ opacity: 0, scale: 0.8, y: 20 }}
+        initial={{ opacity: 0, scale: 0.9, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-        className="flex flex-col items-center text-center p-8 relative"
+        transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
+        className="relative flex flex-col items-center p-8 text-center"
       >
-        {status === 'processing' && (
+        {status === "processing" && (
           <motion.div
             animate={{ rotate: 360 }}
-            transition={{ repeat: Infinity, duration: 1.5, ease: 'linear' }}
-            className="w-16 h-16 border-4 border-[#C8B08F]/20 border-t-[#C8B08F] rounded-full mb-6"
+            transition={{ repeat: Infinity, duration: 1.4, ease: "linear" }}
+            className="mb-6 h-16 w-16 rounded-full border-4 border-[#C8B08F]/20 border-t-[#C8B08F]"
           />
         )}
-        
-        {status === 'success' && (
+
+        {status === "success" && (
           <div className="relative mb-8">
             <motion.div
               initial={{ scale: 0 }}
-              animate={{ scale: [0, 1.2, 1] }}
-              transition={{ duration: 0.6, times: [0, 0.6, 1], ease: 'circOut' }}
-              className="w-24 h-24 bg-gradient-to-tr from-[#9B8766] to-[#C8B08F] rounded-full flex items-center justify-center shadow-[0_0_40px_rgba(200,176,143,0.3)]"
+              animate={{ scale: [0, 1.15, 1] }}
+              transition={{ duration: 0.5, ease: "circOut" }}
+              className="flex h-24 w-24 items-center justify-center rounded-full bg-gradient-to-tr from-[#9B8766] to-[#C8B08F] shadow-[0_0_40px_rgba(200,176,143,0.3)]"
             >
-              <motion.svg
-                viewBox="0 0 50 50"
-                className="w-12 h-12 text-[#050B08]"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                initial={{ pathLength: 0 }}
-                animate={{ pathLength: 1 }}
-                transition={{ duration: 0.5, delay: 0.3, ease: 'easeOut' }}
-              >
-                <motion.path d="M14.1 27.2l7.1 7.2 16.7-16.8" />
-              </motion.svg>
+              <svg viewBox="0 0 50 50" className="h-12 w-12 text-[#050B08]" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14.1 27.2l7.1 7.2 16.7-16.8" />
+              </svg>
             </motion.div>
-            
-            {/* 3D Ring Effect */}
-            <motion.div
-              initial={{ opacity: 0, scale: 0.8, rotateX: 60 }}
-              animate={{ opacity: [0, 1, 0], scale: 1.8, rotateX: 60 }}
-              transition={{ duration: 1.5, delay: 0.1, ease: 'easeOut' }}
-              className="absolute top-0 left-0 w-full h-full border border-[#C8B08F] rounded-full"
-            />
           </div>
         )}
 
-        {status === 'error' && (
-          <div className="w-24 h-24 bg-red-900/30 border border-red-500 rounded-full flex items-center justify-center mb-8 text-red-500 text-3xl">
+        {status === "error" && (
+          <div className="mb-8 flex h-24 w-24 items-center justify-center rounded-full border border-red-500 bg-red-900/30 text-3xl text-red-400">
             !
           </div>
         )}
 
-        <motion.h1 
-          className="text-3xl font-serif text-[#F4F0EA] mb-3 tracking-wide"
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.2 }}
-        >
-          {status === 'processing' ? 'Authenticating...' : 
-           status === 'success' ? 'Sign in successful' : 'Authentication failed'}
-        </motion.h1>
-
-        <motion.p 
-          className="text-[#9CA3AF] max-w-sm"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.4 }}
-        >
-          {status === 'processing' ? 'Securely verifying your credentials.' : 
-           status === 'success' ? `Redirecting to your ${roleDest} dashboard...` : 'Returning to home page...'}
-        </motion.p>
+        <h1 className="mb-3 font-serif text-3xl tracking-wide text-[#F4F0EA]">
+          {status === "processing" ? "Authenticating..." : status === "success" ? "Sign in successful" : "Authentication failed"}
+        </h1>
+        <p className="max-w-sm text-[#9CA3AF]">
+          {status === "processing"
+            ? "Exchanging verified session credentials."
+            : status === "success"
+              ? `Redirecting to your ${roleDest} dashboard...`
+              : errorMsg}
+        </p>
       </motion.div>
     </div>
   );
@@ -134,11 +107,13 @@ function AuthCallbackContent() {
 
 export default function AuthCallbackPage() {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen bg-[#050B08] flex items-center justify-center font-sans">
-        <div className="w-16 h-16 border-4 border-[#C8B08F]/20 border-t-[#C8B08F] rounded-full animate-spin" />
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-[#050B08]">
+          <div className="h-16 w-16 animate-spin rounded-full border-4 border-[#C8B08F]/20 border-t-[#C8B08F]" />
+        </div>
+      }
+    >
       <AuthCallbackContent />
     </Suspense>
   );

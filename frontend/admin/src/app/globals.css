@@ -10,10 +10,19 @@
     "Segoe UI", sans-serif;
   --font-display: var(--font-fraunces), ui-serif, Georgia, serif;
 
+  --color-alabaster: #f7f3ea;
   --color-alabaster-50: #fcfaf5;
   --color-alabaster-100: #f7f3ea;
   --color-alabaster-200: #efe8d9;
   --color-alabaster-300: #e4d9c3;
+
+  --color-champagne-200: #f1e4c3;
+  --color-champagne-300: #e7d3a3;
+  --color-champagne-400: #c9a26b;
+  --color-champagne-500: #b28b42;
+  --color-gold: #c9a26b;
+  --color-gold-soft: #e6cda1;
+  --color-sage: #6a977f;
 
   --color-forest-50: #f1f6f2;
   --color-forest-100: #e0eae4;

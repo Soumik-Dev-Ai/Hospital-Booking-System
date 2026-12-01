@@ -86,8 +86,13 @@ class SheetsClient:
     def __init__(self):
         self._sheets_service = None
         self._drive_service = None
-        # filename -> spreadsheet_id cache (lifetime of process)
         self._spreadsheet_ids: dict[str, str] = {}
+        self._creation_lock: asyncio.Lock | None = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._creation_lock is None:
+            self._creation_lock = asyncio.Lock()
+        return self._creation_lock
 
     # --- service construction ---
 
@@ -103,7 +108,6 @@ class SheetsClient:
             return ServiceAccountCredentials.from_service_account_file(
                 settings.google_sheets_service_account_file, scopes=_SCOPES,
             )
-        # Fallback: reuse the Gmail OAuth token (must have drive.file + spreadsheets in original consent).
         return Credentials(
             token=None,
             refresh_token=settings.gmail_refresh_token,
@@ -114,18 +118,10 @@ class SheetsClient:
         )
 
     def _get_sheets_service(self):
-        if self._sheets_service is None:
-            self._sheets_service = build(
-                "sheets", "v4", credentials=self._creds(), cache_discovery=False,
-            )
-        return self._sheets_service
+        return build("sheets", "v4", credentials=self._creds(), cache_discovery=False)
 
     def _get_drive_service(self):
-        if self._drive_service is None:
-            self._drive_service = build(
-                "drive", "v3", credentials=self._creds(), cache_discovery=False,
-            )
-        return self._drive_service
+        return build("drive", "v3", credentials=self._creds(), cache_discovery=False)
 
     @property
     def configured(self) -> bool:
@@ -138,14 +134,7 @@ class SheetsClient:
     # --- per-month dynamic file discovery ---
 
     async def get_or_create_spreadsheet(self, scheduled_at: _dt.datetime) -> str | None:
-        """Return the spreadsheet ID for the appointment's month, creating one
-        if none exists. Returns None when Sheets is not configured.
-
-        The flow:
-          1. Cache hit → return immediately.
-          2. Drive v3 search by exact filename + mimeType — if found, cache + return.
-          3. Otherwise create via Sheets API (writes headers to Sheet1), cache + return.
-        """
+        """Return the spreadsheet ID for scheduled_at's month, creating next-month rollover sheets automatically."""
         if not self.configured:
             return None
 
@@ -153,56 +142,57 @@ class SheetsClient:
         if filename in self._spreadsheet_ids:
             return self._spreadsheet_ids[filename]
 
-        loop = asyncio.get_event_loop()
+        async with self._get_lock():
+            if filename in self._spreadsheet_ids:
+                return self._spreadsheet_ids[filename]
 
-        # Drive search (escapes single quotes in filenames defensively)
-        safe_name = filename.replace("'", "\\'")
-        query = (
-            f"name='{safe_name}' and "
-            f"mimeType='application/vnd.google-apps.spreadsheet' and "
-            f"trashed=false"
-        )
+            loop = asyncio.get_running_loop()
+            safe_name = filename.replace("'", "\\'")
+            query = (
+                f"name='{safe_name}' and "
+                f"mimeType='application/vnd.google-apps.spreadsheet' and "
+                f"trashed=false"
+            )
 
-        def _drive_search():
-            return self._get_drive_service().files().list(
-                q=query, spaces="drive", fields="files(id, name)", pageSize=1,
-            ).execute()
+            def _drive_search():
+                return self._get_drive_service().files().list(
+                    q=query, spaces="drive", fields="files(id, name)", pageSize=1,
+                ).execute()
 
-        try:
-            drive_result = await loop.run_in_executor(None, _drive_search)
-            files = drive_result.get("files", [])
-            if files:
-                sid = files[0]["id"]
-                self._spreadsheet_ids[filename] = sid
-                logger.info("sheets_file_found", filename=filename, id=sid)
+            try:
+                drive_result = await loop.run_in_executor(None, _drive_search)
+                files = drive_result.get("files", [])
+                if files:
+                    sid = files[0]["id"]
+                    self._spreadsheet_ids[filename] = sid
+                    logger.info("sheets_file_found", filename=filename, id=sid)
+                    return sid
+            except Exception as e:
+                logger.warning("sheets_drive_search_failed", filename=filename, error=str(e))
+
+            def _create_and_seed():
+                svc = self._get_sheets_service()
+                created = svc.spreadsheets().create(
+                    body={"properties": {"title": filename}, "sheets": [{"properties": {"title": "Sheet1"}}]},
+                    fields="spreadsheetId",
+                ).execute()
+                sid = created["spreadsheetId"]
+                svc.spreadsheets().values().update(
+                    spreadsheetId=sid,
+                    range="Sheet1!A1",
+                    valueInputOption="RAW",
+                    body={"values": [COLUMNS]},
+                ).execute()
                 return sid
-        except Exception as e:
-            logger.warning("sheets_drive_search_failed", filename=filename, error=str(e))
 
-        # Not found — create via Sheets API
-        def _create_and_seed():
-            svc = self._get_sheets_service()
-            created = svc.spreadsheets().create(
-                body={"properties": {"title": filename}, "sheets": [{"properties": {"title": "Sheet1"}}]},
-                fields="spreadsheetId",
-            ).execute()
-            sid = created["spreadsheetId"]
-            svc.spreadsheets().values().update(
-                spreadsheetId=sid,
-                range="Sheet1!A1",
-                valueInputOption="RAW",
-                body={"values": [COLUMNS]},
-            ).execute()
-            return sid
-
-        try:
-            sid = await loop.run_in_executor(None, _create_and_seed)
-            self._spreadsheet_ids[filename] = sid
-            logger.info("sheets_file_created", filename=filename, id=sid, url=_public_url(sid))
-            return sid
-        except Exception as e:
-            logger.error("sheets_file_create_failed", filename=filename, error=str(e))
-            return None
+            try:
+                sid = await loop.run_in_executor(None, _create_and_seed)
+                self._spreadsheet_ids[filename] = sid
+                logger.info("sheets_file_created", filename=filename, id=sid, url=_public_url(sid))
+                return sid
+            except Exception as e:
+                logger.error("sheets_file_create_failed", filename=filename, error=str(e))
+                return None
 
     async def get_public_url(self, scheduled_at: _dt.datetime) -> str | None:
         sid = await self.get_or_create_spreadsheet(scheduled_at)
@@ -359,6 +349,27 @@ class SheetsClient:
         except Exception as e:
             logger.error("sheets_batch_upsert_failed", error=str(e))
             return None
+
+    async def sync_appointments_by_month(self, rows: list[dict]) -> dict[str, str]:
+        """Group appointment dicts by scheduled_at month (clinic_timezone) and batch-upsert each month's sheet."""
+        if not self.configured or not rows:
+            return {}
+        buckets: dict[str, tuple[_dt.datetime, list[dict]]] = {}
+        for row in rows:
+            sched = row.get("scheduled_at")
+            if not isinstance(sched, _dt.datetime):
+                continue
+            fname = _filename_for(sched)
+            if fname not in buckets:
+                buckets[fname] = (sched, [])
+            buckets[fname][1].append(row)
+
+        urls: dict[str, str] = {}
+        for fname, (anchor_dt, month_rows) in buckets.items():
+            url = await self.batch_upsert_appointments(month_rows, anchor_dt)
+            if url:
+                urls[fname] = url
+        return urls
 
     # --- find by ref code across month-files ---
 

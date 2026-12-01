@@ -1,10 +1,17 @@
-"""
-jobs/gmail_watch_renewal.py — Gmail Watch renewal job and health verification.
-"""
-from datetime import datetime, timezone
+"""jobs/gmail_watch_renewal.py — Gmail Watch renewal job and health verification."""
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.database import async_session_factory
+from core.logging import get_logger
 from models import GmailWatchState
+from services.gmail_client import gmail_client
+
+logger = get_logger("jobs.gmail_watch_renewal")
 
 
 async def check_watch_health(sess: AsyncSession) -> dict:
@@ -26,3 +33,33 @@ async def check_watch_health(sess: AsyncSession) -> dict:
         }
     except Exception as e:
         return {"active": False, "error": str(e)}
+
+
+async def renew_gmail_watch() -> dict:
+    """Call Gmail users.watch() and persist updated GmailWatchState expiration."""
+    res = await gmail_client.watch()
+    now = datetime.now(timezone.utc)
+    exp_ms = int(res.get("expiration", 0))
+    expiration = (
+        datetime.fromtimestamp(exp_ms / 1000.0, tz=timezone.utc)
+        if exp_ms
+        else now + timedelta(days=7)
+    )
+    history_id = str(res.get("historyId", "0"))
+
+    async with async_session_factory() as sess:
+        state = GmailWatchState(
+            id=uuid.uuid4(),
+            history_id=history_id,
+            watch_expiration=expiration,
+            renewed_at=now,
+        )
+        sess.add(state)
+        await sess.commit()
+
+    logger.info("gmail_watch_state_persisted", history_id=history_id, expiration=expiration.isoformat())
+    return {"history_id": history_id, "expiration": expiration.isoformat()}
+
+
+if __name__ == "__main__":
+    asyncio.run(renew_gmail_watch())

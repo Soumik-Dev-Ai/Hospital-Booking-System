@@ -1,7 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cn } from "../utils/cn";
-import { generateSlotsForOffset, today } from "../data/mock";
 import { Icon } from "./Icons";
 
 const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] as const;
@@ -15,24 +14,35 @@ interface Calendar3DPopupProps {
 }
 
 /**
- * 3D interactive calendar popup.
- *
- * Folds into view with a perspective + rotateX entry, renders the current
- * month as a standard weekday grid with glassmorphism styling, and reports
- * the chosen date back to the parent as a day offset. Availability dots are
- * derived from the deterministic slot generator so every future day reads as
- * genuinely bookable.
+ * 3D interactive calendar popup supporting seamless multi-month navigation.
  */
 export default function Calendar3DPopup({
   open,
-  optionId,
   initialOffset,
   onSelect,
   onClose,
 }: Calendar3DPopupProps) {
-  const year = today.getFullYear();
-  const month = today.getMonth();
-  const todayNum = today.getDate();
+  const baseToday = useMemo(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }, []);
+
+  const [monthOffset, setMonthOffset] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const selectedDate = new Date(baseToday);
+    selectedDate.setDate(selectedDate.getDate() + Math.max(0, initialOffset));
+    const diff =
+      (selectedDate.getFullYear() - baseToday.getFullYear()) * 12 +
+      (selectedDate.getMonth() - baseToday.getMonth());
+    setMonthOffset(Math.max(0, diff));
+  }, [open, initialOffset, baseToday]);
+
+  const viewDate = new Date(baseToday.getFullYear(), baseToday.getMonth() + monthOffset, 1);
+  const year = viewDate.getFullYear();
+  const month = viewDate.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const firstWeekday = new Date(year, month, 1).getDay();
 
@@ -44,17 +54,7 @@ export default function Calendar3DPopup({
     return list;
   }, [firstWeekday, daysInMonth]);
 
-  const availability = useMemo(() => {
-    const map = new Map<number, boolean>();
-    for (let d = todayNum; d <= daysInMonth; d++) {
-      const offset = d - todayNum;
-      if (offset <= 0) continue;
-      map.set(offset, generateSlotsForOffset(optionId, offset).some((s) => s.free > 0));
-    }
-    return map;
-  }, [optionId, todayNum, daysInMonth]);
-
-  const monthLabel = today.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const monthLabel = viewDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
 
   return (
     <AnimatePresence>
@@ -84,7 +84,7 @@ export default function Calendar3DPopup({
               transition={{ type: "spring", stiffness: 250, damping: 26 }}
               className="w-full max-w-sm rounded-2xl border border-forest-900/12 bg-alabaster-50/95 p-5 shadow-[0_50px_120px_-34px_rgba(10,30,23,0.6)] backdrop-blur-2xl"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-forest-500">
                     Choose a date
@@ -93,14 +93,33 @@ export default function Calendar3DPopup({
                     {monthLabel}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close calendar"
-                  className="grid h-9 w-9 place-items-center rounded-full border border-forest-900/10 bg-alabaster-100 text-forest-600 transition-colors hover:bg-forest-800 hover:text-alabaster-100"
-                >
-                  <Icon name="x" size={14} strokeWidth={2} />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={monthOffset === 0}
+                    onClick={() => setMonthOffset((m) => Math.max(0, m - 1))}
+                    aria-label="Previous month"
+                    className="grid h-11 w-11 place-items-center rounded-full border border-forest-900/10 bg-alabaster-100 text-forest-700 transition-colors hover:bg-forest-800 hover:text-alabaster-100 disabled:opacity-35"
+                  >
+                    <Icon name="arrow-left" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMonthOffset((m) => m + 1)}
+                    aria-label="Next month"
+                    className="grid h-11 w-11 place-items-center rounded-full border border-forest-900/10 bg-alabaster-100 text-forest-700 transition-colors hover:bg-forest-800 hover:text-alabaster-100"
+                  >
+                    <Icon name="arrow-right" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Close calendar"
+                    className="grid h-11 w-11 place-items-center rounded-full border border-forest-900/10 bg-alabaster-100 text-forest-600 transition-colors hover:bg-forest-800 hover:text-alabaster-100"
+                  >
+                    <Icon name="x" size={14} strokeWidth={2} />
+                  </button>
+                </div>
               </div>
 
               <div className="mt-4 grid grid-cols-7 gap-1">
@@ -116,11 +135,12 @@ export default function Calendar3DPopup({
                   if (day === null) {
                     return <div key={`blank-${i}`} aria-hidden />;
                   }
-                  const offset = day - todayNum;
+                  const cellDate = new Date(year, month, day);
+                  const offset = Math.round((cellDate.getTime() - baseToday.getTime()) / 86400000);
                   const past = offset < 0;
                   const isToday = offset === 0;
                   const selected = offset === initialOffset;
-                  const hasSlots = offset > 0 && availability.get(offset) === true;
+                  const hasSlots = offset > 0 && offset <= 60;
                   return (
                     <button
                       key={day}

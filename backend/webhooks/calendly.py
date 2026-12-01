@@ -1,33 +1,44 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Request, HTTPException, status, Depends, BackgroundTasks
-from sqlalchemy import select
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.database import get_db
-from core.security import verify_calendly_webhook
-from core.logging import get_logger, correlation_id
-from core.config import settings
-from models import Appointment, Patient, WebhookEvent, AppointmentStatus, generate_ref_code
-from schemas.schemas import CalendlyWebhookPayload
 from api.lives import broadcast_event
-# Sheets writes are intentionally NOT imported here — see spec A.3.5 (cron-only sync).
+from core.config import settings
+from core.database import get_db
+from core.logging import correlation_id, get_logger
+from core.security import verify_calendly_webhook
+from models import Appointment, AppointmentStatus, Patient, WebhookEvent, generate_ref_code
+from pipeline.notifications import send_intake_request_email
+from schemas.schemas import CalendlyWebhookPayload
 
 router = APIRouter(tags=["webhooks"])
 logger = get_logger("webhooks.calendly")
 
 
+def _extract_event_uuid(data: dict) -> str:
+    scheduled_uri = (data.get("scheduled_event") or {}).get("uri", "")
+    if scheduled_uri:
+        return scheduled_uri.rstrip("/").split("/")[-1]
+    if data.get("event_uuid"):
+        return str(data["event_uuid"])
+    return (data.get("uri") or "").rstrip("/").split("/")[-1]
+
+
 @router.post("/calendly")
-async def calendly_webhook(request: Request, db: AsyncSession = Depends(get_db), background_tasks: BackgroundTasks = None):
+async def calendly_webhook(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    background_tasks: BackgroundTasks = None,
+):
     cid = correlation_id()
     logger.info("calendly_webhook_received", correlation_id=cid)
 
     body_bytes = await request.body()
     raw_body = body_bytes.decode("utf-8")
 
-    # ---- MANDATORY Signature Verification (no bypass) ----
-    # Spec §7: "Verify EVERY inbound webhook cryptographically before trusting it — mandatory, not optional"
     if not settings.calendly_webhook_signing_key:
         logger.error("calendly_signing_key_unset_ENDPOINT_DISABLED", correlation_id=cid)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Webhook verification not configured")
@@ -35,11 +46,9 @@ async def calendly_webhook(request: Request, db: AsyncSession = Depends(get_db),
     signature = request.headers.get("Calendly-Webhook-Signature")
     timestamp = request.headers.get("Calendly-Webhook-Timestamp")
     if not signature or not timestamp:
-        logger.warning("calendly_missing_signature_headers", correlation_id=cid)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing signature headers")
 
     if not verify_calendly_webhook(body_bytes, signature, timestamp):
-        logger.warning("calendly_signature_invalid", correlation_id=cid)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature")
 
     try:
@@ -50,12 +59,10 @@ async def calendly_webhook(request: Request, db: AsyncSession = Depends(get_db),
 
     event = payload.event
     data = payload.payload
-    event_uuid = data.get("event_uuid") or data.get("uri", "").split("/")[-1]
+    event_uuid = _extract_event_uuid(data)
 
-    # ---- Deduplication ----
     existing = await db.execute(select(WebhookEvent).where(WebhookEvent.dedupe_key == event_uuid))
     if existing.scalar_one_or_none():
-        logger.info("calendly_duplicate_event", correlation_id=cid, event_uuid=event_uuid)
         return {"status": "duplicate_ignored"}
 
     await broadcast_event("webhook.calendly_received", {
@@ -86,63 +93,53 @@ async def calendly_webhook(request: Request, db: AsyncSession = Depends(get_db),
 
     db.add(webhook_event)
     await db.commit()
-
     return {"status": "ok", "event_uuid": event_uuid}
 
 
-async def _handle_booking(db: AsyncSession, data: dict, cid: str, background_tasks: BackgroundTasks = None):
-    invitee = data.get("invitee") or data
+async def handle_booking_webhook(db: AsyncSession, payload: dict, cid: str | None = None) -> None:
+    """Replay helper invoked by api/webhooks_admin.py."""
+    await _handle_booking(db, payload, cid or correlation_id(), None)
 
-    # ---- Payload validation: required fields ----
+
+async def _handle_booking(
+    db: AsyncSession,
+    data: dict,
+    cid: str,
+    background_tasks: BackgroundTasks | None = None,
+):
+    invitee = data.get("invitee") or data
     email = (invitee.get("email") or "").strip().lower()
     if not email:
-        logger.error("calendly_booking_missing_email", correlation_id=cid, data_keys=list(data.keys()))
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing invitee email")
 
     name = invitee.get("name", "") or email.split("@")[0]
-    phone_raw = invitee.get("questions_and_responses", [])
     phone = ""
-    if isinstance(phone_raw, list):
-        for qa in phone_raw:
-            if isinstance(qa, dict) and "phone" in str(qa.get("question", "")).lower():
-                phone = qa.get("answer", "")
-                break
+    for qa in (invitee.get("questions_and_responses") or []):
+        if isinstance(qa, dict) and "phone" in str(qa.get("question", "")).lower():
+            phone = qa.get("answer", "")
+            break
 
-    event_uuid = data.get("event_uuid") or data.get("uri", "").split("/")[-1]
-    scheduled_at_iso = data.get("scheduled_event", {}).get("start_time") or data.get("start_time")
+    event_uuid = _extract_event_uuid(data)
+    scheduled_at_iso = (data.get("scheduled_event") or {}).get("start_time") or data.get("start_time")
     if not scheduled_at_iso:
-        logger.error("calendly_booking_missing_start_time", correlation_id=cid, event_uuid=event_uuid)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing scheduled_event.start_time")
     scheduled_at = datetime.fromisoformat(scheduled_at_iso.replace("Z", "+00:00"))
 
-    # ---- Doctor assignment (multi-doctor addendum): match Calendly event-type URI
-    # to a Doctor row's calendly_event_type_uri. NULL if no match (admin can reassign).
-    event_type_uri = data.get("scheduled_event", {}).get("event_type") or data.get("event_type")
+    event_type_uri = (data.get("scheduled_event") or {}).get("event_type") or data.get("event_type")
     doctor_id_value = None
     if event_type_uri:
         from models import Doctor
-        doc_result = await db.execute(
-            select(Doctor).where(Doctor.calendly_event_type_uri == event_type_uri)
-        )
-        doctor_row = doc_result.scalar_one_or_none()
-        if doctor_row:
-            doctor_id_value = doctor_row.id
-            logger.info("calendly_doctor_assigned", ref_event_type=event_type_uri,
-                        doctor_id=str(doctor_id_value), correlation_id=cid)
-        else:
-            logger.warning("calendly_no_doctor_match_for_event_type",
-                           event_type=event_type_uri, correlation_id=cid)
+        doc_row = (
+            await db.execute(select(Doctor).where(Doctor.calendly_event_type_uri == event_type_uri))
+        ).scalar_one_or_none()
+        if doc_row:
+            doctor_id_value = doc_row.id
 
-    # Upsert patient
-    result_patient = await db.execute(select(Patient).where(Patient.email == email))
-    patient = result_patient.scalar_one_or_none()
+    patient = (
+        await db.execute(select(Patient).where(func.lower(Patient.email) == email))
+    ).scalar_one_or_none()
     if not patient:
-        patient = Patient(
-            id=uuid.uuid4(),
-            full_name=name,
-            email=email,
-            phone=phone,
-        )
+        patient = Patient(id=uuid.uuid4(), full_name=name, email=email, phone=phone)
         db.add(patient)
         await db.flush()
     else:
@@ -150,9 +147,7 @@ async def _handle_booking(db: AsyncSession, data: dict, cid: str, background_tas
         if phone:
             patient.phone = phone
 
-    # Idempotency: check for existing appointment (Calendly retry)
-    result_appt = await db.execute(select(Appointment).where(Appointment.calendly_event_uuid == event_uuid))
-    if result_appt.scalar_one_or_none():
+    if (await db.execute(select(Appointment).where(Appointment.calendly_event_uuid == event_uuid))).scalar_one_or_none():
         return
 
     appointment = Appointment(
@@ -167,35 +162,43 @@ async def _handle_booking(db: AsyncSession, data: dict, cid: str, background_tas
     db.add(appointment)
     await db.flush()
 
-    # ---- Plan A.1: Fire via BackgroundTasks (the ONLY dispatch path here;
-    # arq+Redis is a documented optional upgrade for higher-volume deployments) ----
     if background_tasks is not None:
-        from background import send_intake_request_email_bg
-        background_tasks.add_task(send_intake_request_email_bg, str(appointment.id), cid)
-    else:
-        logger.warning("intake_email_background_tasks_unavailable", appointment_id=str(appointment.id))
-    await broadcast_event("intake.request_queued", {
-        "appointment_id": str(appointment.id),
-        "patient_email": patient.email,
-        "scheduled_at": appointment.scheduled_at.isoformat(),
-        "correlation_id": cid,
-    })
-    logger.info("intake_request_queued", correlation_id=cid, appointment_id=str(appointment.id))
+        background_tasks.add_task(send_intake_request_email, {}, str(appointment.id), cid)
 
-    # NOTE: Per spec A.3.5, Sheets is written only by the daily cron sync job
-    # (jobs/sheets_sync.py). Webhook handlers write ONLY to Postgres.
+    await broadcast_event(
+        "intake.request_queued",
+        {
+            "appointment_id": str(appointment.id),
+            "patient_email": patient.email,
+            "doctor_id": str(doctor_id_value) if doctor_id_value else None,
+            "scheduled_at": appointment.scheduled_at.isoformat(),
+            "correlation_id": cid,
+        },
+        doctor_id=str(doctor_id_value) if doctor_id_value else None,
+    )
 
 
 async def _handle_cancellation(db: AsyncSession, data: dict, cid: str):
-    event_uuid = data.get("event_uuid") or data.get("uri", "").split("/")[-1]
-    result = await db.execute(select(Appointment).where(Appointment.calendly_event_uuid == event_uuid))
-    appointment = result.scalar_one_or_none()
-    if appointment and appointment.status not in (AppointmentStatus.CANCELLED_BY_PATIENT, AppointmentStatus.AUTO_CANCELLED):
+    event_uuid = _extract_event_uuid(data)
+    appointment = (
+        await db.execute(
+            select(Appointment).where(Appointment.calendly_event_uuid == event_uuid).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if appointment and appointment.status not in (
+        AppointmentStatus.COMPLETED,
+        AppointmentStatus.CANCELLED_BY_PATIENT,
+        AppointmentStatus.AUTO_CANCELLED,
+    ):
         appointment.status = AppointmentStatus.CANCELLED_BY_PATIENT
         appointment.updated_at = datetime.now(timezone.utc)
-        await broadcast_event("appointment.cancelled_by_patient", {
-            "appointment_id": str(appointment.id),
-            "calendly_event_uuid": event_uuid,
-            "correlation_id": cid,
-        })
-        logger.info("appointment_cancelled_by_patient", correlation_id=cid, appointment_id=str(appointment.id))
+        await broadcast_event(
+            "appointment.cancelled_by_patient",
+            {
+                "appointment_id": str(appointment.id),
+                "calendly_event_uuid": event_uuid,
+                "doctor_id": str(appointment.doctor_id) if appointment.doctor_id else None,
+                "correlation_id": cid,
+            },
+            doctor_id=str(appointment.doctor_id) if appointment.doctor_id else None,
+        )

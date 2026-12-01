@@ -1,40 +1,30 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../utils/cn";
-import { patient } from "../data/mock";
+import { getStoredSession, logoutSession } from "../lib/api";
 import { Icon } from "./Icons";
 
 export type NavView = "hub" | "records";
 
-/** Mirrors the Base Website AuthProvider SESSION_KEY (aurelis.session.v1). */
-const SESSION_KEY = "aurelis.session.v1";
-
-interface StoredSession {
-  token: string;
-  user?: { fullName?: string; role?: string };
-}
-
-function readSession(): StoredSession | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredSession;
-    if (!parsed?.token) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 interface HeaderProps {
   view: NavView | "booking";
+  profileName?: string;
   onNav: (view: NavView) => void;
   onBook: () => void;
+  onLogout?: () => void;
 }
 
-export default function Header({ view, onNav, onBook }: HeaderProps) {
+export default function Header({ view, profileName, onNav, onBook, onLogout }: HeaderProps) {
   const booking = view === "booking";
+
+  const triggerLogout = async () => {
+    await logoutSession();
+    if (onLogout) {
+      onLogout();
+    } else {
+      window.location.href = "/";
+    }
+  };
 
   return (
     <motion.header
@@ -86,19 +76,13 @@ export default function Header({ view, onNav, onBook }: HeaderProps) {
 
           {/* Patient identity & Top-Right Logout */}
           <div className="ml-auto flex items-center gap-2.5">
-            <ProfilePill />
+            <ProfilePill profileName={profileName} onLogout={triggerLogout} />
 
             {/* Top-Right Logout Button */}
             <button
               type="button"
-              onClick={() => {
-                try {
-                  localStorage.removeItem("aurelis.session.v1");
-                  localStorage.clear();
-                } catch {}
-                window.location.href = "/";
-              }}
-              className="flex shrink-0 items-center gap-1.5 rounded-full border border-warn-500/30 bg-warn-500/10 px-3 py-1.5 text-xs font-semibold text-warn-300 hover:bg-warn-500/20 transition-all cursor-pointer shadow-sm"
+              onClick={() => void triggerLogout()}
+              className="flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-warn-border/40 bg-warn-bg/80 px-4 py-1.5 text-xs font-semibold text-warn-text shadow-sm transition-all hover:bg-warn-bg"
               title="Sign out and return to Homepage"
             >
               <span>Sign Out</span>
@@ -153,19 +137,19 @@ export default function Header({ view, onNav, onBook }: HeaderProps) {
  * localStorage session intact; "Log Out" clears the session key first so the
  * Base Website forces fresh credentials on the next visit.
  */
-function ProfilePill() {
+function ProfilePill({ profileName, onLogout }: { profileName?: string; onLogout: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
-  const [session] = useState(readSession);
+  const [session] = useState(getStoredSession);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  const displayName = session?.user?.fullName || patient.name;
+  const displayName = profileName || session?.user?.fullName || "Patient Member";
   const roleLabel = session?.user?.role || "Patient";
   const initials = displayName
     .split(" ")
     .map((p) => p[0])
     .join("")
     .slice(0, 2)
-    .toUpperCase();
+    .toUpperCase() || "PT";
 
   useEffect(() => {
     if (!open) return;
@@ -193,8 +177,7 @@ function ProfilePill() {
 
   const logOut = () => {
     setOpen(false);
-    window.localStorage.removeItem(SESSION_KEY);
-    window.location.href = "/";
+    void onLogout();
   };
 
   return (
@@ -234,7 +217,7 @@ function ProfilePill() {
             <div className="border-b border-white/10 px-3.5 py-3">
               <div className="text-[13px] font-semibold">{displayName}</div>
               <div className="mt-0.5 text-[10.5px] font-medium text-forest-100/60">
-                {patient.plan} · {patient.id}
+                {roleLabel} · Verified session
               </div>
             </div>
             <MenuItem

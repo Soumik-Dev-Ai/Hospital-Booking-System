@@ -5,11 +5,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from core.database import get_db
-from core.security import require_doctor
+from core.security import get_current_staff
 from models import DailyBriefing
 from schemas.schemas import DailyBriefingOut, PaginatedResponse
 
 router = APIRouter(prefix="/api/briefings", tags=["briefings"])
+
+
+def _parse_date(val: str) -> date_type:
+    try:
+        return date_type.fromisoformat(val)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid date format (expected YYYY-MM-DD): {val}")
 
 
 @router.get("", response_model=PaginatedResponse)
@@ -19,16 +26,16 @@ async def list_briefings(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    user_email: str = Depends(require_doctor),
+    staff: dict = Depends(get_current_staff),
 ):
     query = select(DailyBriefing)
     count_query = select(func.count(DailyBriefing.id))
     if from_date:
-        d = date_type.fromisoformat(from_date)
+        d = _parse_date(from_date)
         query = query.where(DailyBriefing.date >= d)
         count_query = count_query.where(DailyBriefing.date >= d)
     if to_date:
-        d = date_type.fromisoformat(to_date)
+        d = _parse_date(to_date)
         query = query.where(DailyBriefing.date <= d)
         count_query = count_query.where(DailyBriefing.date <= d)
 
@@ -43,9 +50,9 @@ async def list_briefings(
 async def get_briefing(
     briefing_date: str,
     db: AsyncSession = Depends(get_db),
-    user_email: str = Depends(require_doctor),
+    staff: dict = Depends(get_current_staff),
 ):
-    d = date_type.fromisoformat(briefing_date)
+    d = _parse_date(briefing_date)
     result = await db.execute(select(DailyBriefing).where(DailyBriefing.date == d))
     briefing = result.scalar_one_or_none()
     if not briefing:

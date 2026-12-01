@@ -9,10 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, text
 
 from core.database import get_db, engine
-from core.security import require_admin, hash_password
+from core.security import require_admin, hash_password_async, is_master_account
 from core.config import settings
 from core.logging import get_logger
 from models import (
+    Appointment,
     StaffUser, StaffRole, Doctor,
     WebhookEvent, GmailWatchState, DailyBriefing,
     AuditLog, ActorType, IntakeSubmission,
@@ -53,30 +54,33 @@ async def create_staff_user(
     role = StaffRole(role_str)
     if role == StaffRole.DOCTOR and not body.doctor_id:
         raise HTTPException(status_code=400, detail="doctor_id required for DOCTOR role")
+    if body.doctor_id is not None:
+        doc_exists = await db.execute(select(Doctor.id).where(Doctor.id == body.doctor_id))
+        if doc_exists.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="Referenced doctor not found")
 
-    existing = await db.execute(
-        select(StaffUser).where(StaffUser.email == body.email.strip().lower())
-    )
+    norm_email = body.email.strip().lower()
+    existing = await db.execute(select(StaffUser).where(func.lower(StaffUser.email) == norm_email))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Email already exists")
 
     user = StaffUser(
         id=uuid.uuid4(),
-        email=body.email.strip().lower(),
-        password_hash=hash_password(body.password),
+        email=norm_email,
+        password_hash=await hash_password_async(body.password),
         role=role,
         doctor_id=body.doctor_id,
-        full_name=body.full_name,
+        full_name=body.full_name.strip(),
         created_at=datetime.now(timezone.utc),
     )
     db.add(user)
     db.add(AuditLog(
         id=uuid.uuid4(),
-        actor_type="ADMIN",
+        actor_type=ActorType.ADMIN,
         action="CREATE_STAFF_USER",
         entity_type="StaffUser",
         entity_id=user.id,
-        details={"by": staff["email"], "role": body.role, "email": body.email},
+        details={"by": staff["email"], "role": role.value, "email": norm_email},
     ))
     await db.commit()
     await db.refresh(user)
@@ -95,13 +99,23 @@ async def update_staff_user(
     if not user:
         raise HTTPException(status_code=404, detail="Not found")
     if body.password is not None:
-        user.password_hash = hash_password(body.password)
+        user.password_hash = await hash_password_async(body.password)
     if body.role is not None:
-        user.role = StaffRole(body.role.upper())
+        role_str = body.role.upper()
+        if role_str not in StaffRole.__members__:
+            raise HTTPException(status_code=400, detail=f"Invalid role: {role_str}")
+        if is_master_account(user.email) and role_str != StaffRole.ADMIN.value:
+            raise HTTPException(status_code=400, detail="Cannot demote master admin account")
+        user.role = StaffRole(role_str)
     if body.doctor_id is not None:
+        doc_exists = await db.execute(select(Doctor.id).where(Doctor.id == body.doctor_id))
+        if doc_exists.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="Referenced doctor not found")
         user.doctor_id = body.doctor_id
+    if user.role == StaffRole.DOCTOR and not user.doctor_id:
+        raise HTTPException(status_code=400, detail="doctor_id required for DOCTOR role")
     if body.full_name is not None:
-        user.full_name = body.full_name
+        user.full_name = body.full_name.strip()
     await db.commit()
     await db.refresh(user)
     return StaffUserOut.model_validate(user)
@@ -117,6 +131,8 @@ async def delete_staff_user(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="Not found")
+    if is_master_account(user.email):
+        raise HTTPException(status_code=400, detail="Cannot delete master admin account")
     await db.delete(user)
     await db.commit()
     return {"status": "deleted"}
@@ -141,18 +157,17 @@ async def create_doctor(
     db: AsyncSession = Depends(get_db),
     staff: dict = Depends(require_admin),
 ):
-    existing = await db.execute(
-        select(Doctor).where(Doctor.email == body.email.strip().lower())
-    )
+    norm_email = body.email.strip().lower()
+    existing = await db.execute(select(Doctor).where(func.lower(Doctor.email) == norm_email))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Email already exists")
     doctor = Doctor(
         id=uuid.uuid4(),
-        full_name=body.full_name,
+        full_name=body.full_name.strip(),
         specialty=body.specialty,
         bio=body.bio,
         price_per_visit=body.price_per_visit,
-        email=body.email.strip().lower(),
+        email=norm_email,
         calendly_event_type_uri=body.calendly_event_type_uri,
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
@@ -177,11 +192,17 @@ async def update_doctor(
     for field in ("full_name", "specialty", "bio", "calendly_event_type_uri"):
         v = getattr(body, field, None)
         if v is not None:
-            setattr(doctor, field, v)
+            setattr(doctor, field, v.strip() if field == "full_name" else v)
     if body.price_per_visit is not None:
         doctor.price_per_visit = body.price_per_visit
     if body.email is not None:
-        doctor.email = body.email.strip().lower()
+        norm_email = body.email.strip().lower()
+        clash = await db.execute(
+            select(Doctor.id).where(func.lower(Doctor.email) == norm_email, Doctor.id != doctor_id)
+        )
+        if clash.scalar_one_or_none():
+            raise HTTPException(status_code=409, detail="Email already exists")
+        doctor.email = norm_email
     doctor.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(doctor)
@@ -198,6 +219,9 @@ async def delete_doctor(
     doctor = result.scalar_one_or_none()
     if not doctor:
         raise HTTPException(status_code=404, detail="Not found")
+    apt_count = await db.scalar(select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor_id))
+    if apt_count:
+        raise HTTPException(status_code=409, detail="Doctor has existing appointments; deactivate instead of deleting")
     await db.delete(doctor)
     await db.commit()
     return {"status": "deleted"}

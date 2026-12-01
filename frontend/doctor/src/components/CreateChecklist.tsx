@@ -79,6 +79,7 @@ export default function CreateChecklist({
     { id: uid(), label: "", required: true },
   ]);
   const [phase, setPhase] = useState<"form" | "sending" | "done">("form");
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [summary, setSummary] = useState<{
     title: string;
     count: number;
@@ -110,11 +111,12 @@ export default function CreateChecklist({
     );
   };
 
-  const submit = () => {
-    if (!canSubmit || !patient) return;
+  const submit = async () => {
+    if (!canSubmit || !patient || phase === "sending") return;
     setPhase("sending");
-    window.setTimeout(() => {
-      assignChecklist(patient.id, {
+    setSubmitError(null);
+    try {
+      await assignChecklist(patient.id, {
         title: title.trim(),
         items: validItems.map((i) => ({
           label: i.label.trim(),
@@ -127,7 +129,10 @@ export default function CreateChecklist({
         patientName: patient.name,
       });
       setPhase("done");
-    }, 950);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Failed to assign checklist");
+      setPhase("form");
+    }
   };
 
   const reset = () => {
@@ -313,10 +318,16 @@ export default function CreateChecklist({
                 </button>
               </div>
 
+              {submitError && (
+                <p role="alert" className="rounded-xl border border-crimson/40 bg-crimson/15 px-3 py-2 text-xs text-alabaster">
+                  {submitError}
+                </p>
+              )}
+
               {/* submit */}
               <motion.button
                 whileTap={canSubmit ? { scale: 0.97 } : undefined}
-                onClick={submit}
+                onClick={() => void submit()}
                 disabled={!canSubmit || phase === "sending"}
                 className="btn-emerald w-full py-3.5"
               >

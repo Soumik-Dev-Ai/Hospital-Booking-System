@@ -68,11 +68,13 @@ async def is_token_revoked(jti: Optional[str]) -> bool:
 
 
 async def revoke_token(token: str) -> bool:
-    """Blacklist a JWT until its natural expiration. Returns True on success."""
+    """Blacklist a JWT in both core.security (and fallback) and legacy Redis keys."""
+    from core.security import blacklist_token
+    await blacklist_token(token)
     try:
         payload = decode_access_token(token)
     except HTTPException:
-        return False
+        return True
 
     jti = payload.get("jti")
     if not jti:
@@ -87,15 +89,14 @@ async def revoke_token(token: str) -> bool:
 
     client = _get_redis()
     if client is None:
-        logger.warning("Redis unavailable: cannot blacklist token %s", jti[:8])
-        return False
+        return True
     try:
         await client.set(f"{_BLACKLIST_PREFIX}{jti}", "1", ex=ttl)
         logger.info("Token %s blacklisted for %ss", jti[:8], ttl)
         return True
     except Exception as exc:  # pragma: no cover - depends on redis availability
         logger.warning("Redis blacklist write failed for %s: %s", jti[:8], exc)
-        return False
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -103,18 +104,23 @@ async def revoke_token(token: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def hash_password(plaintext: str) -> str:
-    """Hash a password with bcrypt."""
+    """Hash a password with bcrypt (enforces 72-byte limit)."""
+    raw = plaintext.encode("utf-8")
+    if len(raw) > 72:
+        raise ValueError("Password must be at most 72 bytes")
     salt = bcrypt.gensalt()
-    hashed = bcrypt.hashpw(plaintext.encode("utf-8"), salt)
-    return hashed.decode("utf-8")
+    return bcrypt.hashpw(raw, salt).decode("utf-8")
 
 
 def verify_password(plaintext: str, hashed: str) -> bool:
     """Verify a plaintext password against a bcrypt hash."""
-    return bcrypt.checkpw(
-        plaintext.encode("utf-8"),
-        hashed.encode("utf-8"),
-    )
+    raw = plaintext.encode("utf-8")
+    if not raw or not hashed or len(raw) > 72:
+        return False
+    try:
+        return bcrypt.checkpw(raw, hashed.encode("utf-8"))
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------------------

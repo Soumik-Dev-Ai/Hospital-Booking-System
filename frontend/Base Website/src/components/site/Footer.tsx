@@ -30,7 +30,7 @@ export function Footer() {
               { href: "/home", label: "Home" },
               { href: "/services", label: "Services" },
               { href: "/physicians", label: "Our Physicians" },
-              { href: "/patient-dashboard", label: "Patient Dashboard" },
+              { href: "/patient/", label: "Patient Portal" },
             ].map((l) => (
               <li key={l.href}>
                 <Link
@@ -47,8 +47,8 @@ export function Footer() {
           <p className="eyebrow mb-5">Legal</p>
           <ul className="space-y-3">
             {[
-              { href: "/privacy-policy", label: "Privacy Policy" },
-              { href: "/terms-of-service", label: "Terms of Service" },
+              { href: "/privacy", label: "Privacy Policy" },
+              { href: "/terms", label: "Terms of Service" },
             ].map((l) => (
               <li key={l.href}>
                 <Link

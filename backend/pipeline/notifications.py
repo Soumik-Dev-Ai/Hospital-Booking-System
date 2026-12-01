@@ -13,12 +13,21 @@ logger = get_logger("notifications")
 
 async def send_intake_request_email(ctx, appointment_id: str, correlation_id: str = "") -> dict:
     """Send an intake-request email to a patient with a hidden Ref: #<ref_code> token."""
+    from uuid import UUID as _UUID
     from models import Appointment
     from core.database import async_session_factory
     from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    try:
+        apt_uuid = _UUID(str(appointment_id))
+    except (ValueError, TypeError):
+        return {"sent": False, "reason": "invalid_appointment_id"}
 
     async with async_session_factory() as sess:
-        result = await sess.execute(select(Appointment).where(Appointment.id == appointment_id))
+        result = await sess.execute(
+            select(Appointment).options(selectinload(Appointment.patient)).where(Appointment.id == apt_uuid)
+        )
         apt = result.scalar_one_or_none()
         if not apt:
             logger.warning("intake_email_skip_no_appointment", appointment_id=appointment_id)

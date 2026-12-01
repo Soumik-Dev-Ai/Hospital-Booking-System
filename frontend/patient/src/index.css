@@ -5,6 +5,7 @@
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
 
   /* Soft Alabaster */
+  --color-alabaster: #f6f3ec;
   --color-alabaster-50: #fcfbf7;
   --color-alabaster-100: #f6f3ec;
   --color-alabaster-200: #ede8dc;
@@ -22,6 +23,11 @@
   --color-forest-800: #1a372d;
   --color-forest-900: #122b22;
   --color-forest-950: #0a1e17;
+
+  --color-sage-dim: #7fa98b;
+  --color-warn-bg: #fff8eb;
+  --color-warn-border: #d9a441;
+  --color-warn-text: #8c5a12;
 
   /* Champagne accents */
   --color-champagne-200: #f1e4c3;

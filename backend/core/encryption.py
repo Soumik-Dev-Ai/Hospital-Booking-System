@@ -24,15 +24,18 @@ from core.logging import get_logger
 logger = get_logger("encryption")
 
 _fernet: Fernet | None = None
+_fernet_key: str | None = None
 
 
 def _get_fernet() -> Fernet | None:
-    global _fernet
-    if _fernet is None:
-        key = settings.phi_encryption_key
-        if not key:
-            return None
+    global _fernet, _fernet_key
+    key = settings.phi_encryption_key
+    if not key:
+        _fernet, _fernet_key = None, None
+        return None
+    if _fernet is None or _fernet_key != key:
         _fernet = Fernet(key.encode("utf-8"))
+        _fernet_key = key
     return _fernet
 
 

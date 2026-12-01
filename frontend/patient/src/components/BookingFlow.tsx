@@ -1,79 +1,128 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cn } from "../utils/cn";
 import {
-  clinicalServices,
   dayLabel,
-  doctors,
   fullDate,
-  generateSlotsForOffset,
-  patient,
   type Appointment,
   type ClinicalService,
   type Doctor,
+  type Patient,
+  type Slot,
 } from "../data/mock";
+import { bookAppointment, fetchDoctorFreeSlots, isoDateFromOffset } from "../lib/backend";
 import Calendar3DPopup from "./Calendar3DPopup";
 import { FilledStar, Icon } from "./Icons";
 import { DrawCheck, Eyebrow, Medallion, Monogram, TiltCard } from "./ui";
 
+const DEFAULT_SERVICE_SLOTS: Slot[] = [
+  { time: "09:00", free: 1 },
+  { time: "11:00", free: 1 },
+  { time: "14:00", free: 1 },
+  { time: "16:00", free: 1 },
+];
+
 interface Props {
+  doctors: Doctor[];
+  services: ClinicalService[];
+  profile: Patient;
+  initialKind?: "doctor" | "service" | null;
+  initialId?: string | null;
   onBooked: (apt: Appointment) => void;
 }
 
 type Kind = "doctor" | "service" | null;
 type Pending = { optionId: string; time: string } | null;
 
-export default function BookingFlow({ onBooked }: Props) {
-  const [kind, setKind] = useState<Kind>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+export default function BookingFlow({
+  doctors,
+  services,
+  profile,
+  initialKind = null,
+  initialId = null,
+  onBooked,
+}: Props) {
+  const [kind, setKind] = useState<Kind>(initialKind);
+  const [openId, setOpenId] = useState<string | null>(initialId);
   const [pending, setPending] = useState<Pending>(null);
   const [confirmed, setConfirmed] = useState<Appointment | null>(null);
   const [dateOverrides, setDateOverrides] = useState<Record<string, number>>({});
   const [calendarFor, setCalendarFor] = useState<string | null>(null);
+  const [slotCache, setSlotCache] = useState<Record<string, Slot[]>>({});
+  const [loadingSlotsKey, setLoadingSlotsKey] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [bookingError, setBookingError] = useState<string | null>(null);
 
-  const catalogue = kind === "doctor" ? doctors : kind === "service" ? clinicalServices : [];
+  const catalogue = kind === "doctor" ? doctors : kind === "service" ? services : [];
 
   const pendingOption = useMemo(() => {
     if (!pending) return null;
     return catalogue.find((o) => o.id === pending.optionId) ?? null;
   }, [pending, catalogue]);
 
-  /** Effective day offset for an option: user-chosen date, else the default. */
   const offsetFor = (option: Doctor | ClinicalService) =>
-    dateOverrides[option.id] ?? option.dayOffset;
+    dateOverrides[option.id] ?? option.dayOffset ?? 1;
 
-  /** Slot list for an option: generated for the chosen date, else the default. */
-  const slotsFor = (option: Doctor | ClinicalService) =>
-    dateOverrides[option.id] !== undefined
-      ? generateSlotsForOffset(option.id, dateOverrides[option.id])
-      : option.slots;
+  useEffect(() => {
+    if (kind !== "doctor" || !openId) return;
+    const doc = doctors.find((d) => d.id === openId);
+    if (!doc) return;
+    const offset = dateOverrides[doc.id] ?? doc.dayOffset ?? 1;
+    const iso = isoDateFromOffset(offset);
+    const cacheKey = `${doc.id}:${iso}`;
+    if (slotCache[cacheKey]) return;
+
+    let active = true;
+    setLoadingSlotsKey(cacheKey);
+    fetchDoctorFreeSlots(doc.id, iso)
+      .then((slots) => {
+        if (!active) return;
+        setSlotCache((prev) => ({ ...prev, [cacheKey]: slots }));
+      })
+      .catch(() => {
+        if (active) setSlotCache((prev) => ({ ...prev, [cacheKey]: [] }));
+      })
+      .finally(() => {
+        if (active) setLoadingSlotsKey((k) => (k === cacheKey ? null : k));
+      });
+    return () => {
+      active = false;
+    };
+  }, [kind, openId, doctors, dateOverrides, slotCache]);
+
+  const slotsFor = (option: Doctor | ClinicalService): Slot[] => {
+    if (kind === "service") return DEFAULT_SERVICE_SLOTS;
+    const iso = isoDateFromOffset(offsetFor(option));
+    return slotCache[`${option.id}:${iso}`] ?? [];
+  };
 
   function selectSlot(optionId: string, time: string) {
+    setBookingError(null);
     setPending({ optionId, time });
   }
 
-  function confirm() {
-    if (!pendingOption || !pending) return;
+  async function confirm() {
+    if (!pendingOption || !pending || submitting) return;
+    setSubmitting(true);
+    setBookingError(null);
     const isDoctor = kind === "doctor";
-    const apt: Appointment = {
-      id: `apt-${Date.now()}`,
-      kind: isDoctor ? "consult" : "service",
-      title: isDoctor
-        ? `${(pendingOption as Doctor).dept} Consultation`
-        : (pendingOption as ClinicalService).name,
-      provider: isDoctor ? (pendingOption as Doctor).name : "Verdant Diagnostics",
-      dept: pendingOption.dept,
-      dayOffset: offsetFor(pendingOption),
-      time: pending.time,
-      duration: pendingOption.duration,
-      location: isDoctor ? "In-clinic · Suite 12" : "Diagnostics Wing · Level 2",
-      status: "confirmed",
-      note: isDoctor
-        ? "A nurse will call 24h before your visit to confirm."
-        : (pendingOption as ClinicalService).prep,
-    };
-    setConfirmed(apt);
-    setPending(null);
+    const offset = offsetFor(pendingOption);
+    try {
+      const apt = await bookAppointment({
+        ...(isDoctor ? { doctor_id: pendingOption.id } : { clinical_service_id: pendingOption.id }),
+        scheduled_date: isoDateFromOffset(offset),
+        time_slot: pending.time,
+        service_type: isDoctor ? "consult" : "service",
+        duration: pendingOption.duration,
+      });
+      setConfirmed(apt);
+      setPending(null);
+      setSlotCache({});
+    } catch (err) {
+      setBookingError(err instanceof Error ? err.message : "Could not complete booking. Please pick another slot.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -93,7 +142,7 @@ export default function BookingFlow({ onBooked }: Props) {
           <p className="mt-3 max-w-lg text-[14.5px] leading-relaxed text-forest-600">
             {kind === null
               ? "Choose how you'd like to see us today. Every visit is private, unhurried and arranged around you."
-              : `Step 2 of 2: pick a time that suits you, ${patient.firstName}. We'll hold it for 10 minutes.`}
+              : `Step 2 of 2: pick a time that suits you, ${profile.firstName}. We'll hold it when you confirm.`}
           </p>
         </div>
 
@@ -116,30 +165,30 @@ export default function BookingFlow({ onBooked }: Props) {
             transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
             className="mt-10 grid gap-5 md:grid-cols-2"
           >
-            <TypeCard
-              icon="stethoscope"
-              title="Consult a doctor"
-              desc="Private, in-depth consultations with our specialist physicians, never rushed, always thorough."
-              chips={[`${doctors.length} specialists`, "From $200", "45 min visits"]}
-              onClick={() => setKind("doctor")}
-            />
-            <TypeCard
-              icon="flask"
-              title="Book a clinical service"
-              desc="Imaging, pathology and diagnostics in our in-house wing. Most results returned within 24 hours."
-              chips={[`${clinicalServices.length} services`, "From $95", "Same-week slots"]}
-              onClick={() => setKind("service")}
-            />
-            <motion.p
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ delay: 0.5, duration: 0.8 }}
-              className="mt-1 flex items-center gap-2.5 text-[12.5px] font-medium text-forest-500 md:col-span-2"
-            >
-              <Icon name="phone" size={14} className="text-forest-400" />
-              Prefer the concierge desk? {patient.concierge.name} is available 24/7 on{" "}
-              <span className="font-semibold text-forest-700">{patient.concierge.phone}</span>
-            </motion.p>
+              <TypeCard
+                icon="stethoscope"
+                title="Consult a doctor"
+                desc="Private, in-depth consultations with our specialist physicians, never rushed, always thorough."
+                chips={[`${doctors.length} specialists`, "In-clinic", "45 min visits"]}
+                onClick={() => setKind("doctor")}
+              />
+              <TypeCard
+                icon="flask"
+                title="Book a clinical service"
+                desc="Imaging, pathology and diagnostics in our in-house wing. Most results returned within 24 hours."
+                chips={[`${services.length} services`, "Diagnostics", "Same-week slots"]}
+                onClick={() => setKind("service")}
+              />
+              <motion.p
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 0.5, duration: 0.8 }}
+                className="mt-1 flex items-center gap-2.5 text-[12.5px] font-medium text-forest-500 md:col-span-2"
+              >
+                <Icon name="phone" size={14} className="text-forest-400" />
+                Prefer the concierge desk? {profile.concierge.name} is available 24/7 on{" "}
+                <span className="font-semibold text-forest-700">{profile.concierge.phone}</span>
+              </motion.p>
           </motion.div>
         ) : (
           /* ------------------- Step 2 — catalogue ------------------- */
@@ -289,7 +338,14 @@ export default function BookingFlow({ onBooked }: Props) {
                                   </span>
                                 </div>
                                 <div className="mt-3.5 grid grid-cols-3 gap-2">
-                                  {slotsFor(option).map((slot) => {
+                                  {loadingSlotsKey === `${option.id}:${isoDateFromOffset(offsetFor(option))}` ? (
+                                    <p className="col-span-full py-2 text-xs text-forest-500">Checking live availability…</p>
+                                  ) : slotsFor(option).length === 0 ? (
+                                    <p className="col-span-full py-2 text-xs text-forest-500">
+                                      No free slots on this date — try picking another day above.
+                                    </p>
+                                  ) : (
+                                    slotsFor(option).map((slot) => {
                                     const selected =
                                       pending?.optionId === option.id && pending.time === slot.time;
                                     const full = slot.free === 0;
@@ -341,7 +397,8 @@ export default function BookingFlow({ onBooked }: Props) {
                                         )}
                                       </button>
                                     );
-                                  })}
+                                  })
+                                  )}
                                 </div>
                                 {!isDoctor && s.prep && (
                                   <p className="mt-4 flex items-start gap-2 rounded-xl bg-champagne-400/10 px-3.5 py-2.5 text-[11.5px] font-medium leading-relaxed text-champagne-600 ring-1 ring-champagne-500/20">
@@ -398,12 +455,18 @@ export default function BookingFlow({ onBooked }: Props) {
                 </button>
                 <motion.button
                   whileTap={{ scale: 0.96 }}
-                  onClick={confirm}
-                  className="rounded-full bg-champagne-400 px-5 py-2.5 text-[12.5px] font-bold text-forest-950 shadow-lg shadow-champagne-500/25 transition-colors hover:bg-champagne-300"
+                  disabled={submitting}
+                  onClick={() => void confirm()}
+                  className="min-h-[44px] rounded-full bg-champagne-400 px-5 py-2.5 text-[12.5px] font-bold text-forest-950 shadow-lg shadow-champagne-500/25 transition-colors hover:bg-champagne-300 disabled:opacity-60"
                 >
-                  Confirm booking
+                  {submitting ? "Booking…" : "Confirm booking"}
                 </motion.button>
               </div>
+              {bookingError && (
+                <p role="alert" className="basis-full text-xs font-medium text-champagne-200">
+                  {bookingError}
+                </p>
+              )}
             </div>
           </motion.div>
         )}
@@ -441,7 +504,7 @@ export default function BookingFlow({ onBooked }: Props) {
               </div>
               <h3 className="relative mt-5 font-display text-3xl font-medium">You're booked</h3>
               <p className="relative mt-2 text-[13px] leading-relaxed text-forest-100/70">
-                A confirmation has been sent to {patient.email}
+                A confirmation has been sent to {profile.email}
               </p>
 
               <div className="relative mt-6 space-y-2.5 rounded-2xl border border-white/10 bg-alabaster-100/[0.06] p-5 text-left backdrop-blur-md">

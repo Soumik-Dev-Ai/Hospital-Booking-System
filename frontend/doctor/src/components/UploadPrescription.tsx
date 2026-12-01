@@ -45,6 +45,7 @@ export default function UploadPrescription({
   const [drag, setDrag] = useState(false);
   const [phase, setPhase] = useState<"form" | "issuing" | "done">("form");
   const [issued, setIssued] = useState<Prescription | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (intent?.mode === "prescription") setPatientId(intent.patientId);
@@ -60,18 +61,21 @@ export default function UploadPrescription({
   const removeMed = (id: string) =>
     setMeds((prev) => (prev.length > 1 ? prev.filter((m) => m.id !== id) : prev));
 
-  const submit = () => {
-    if (!canSubmit || !patient) return;
+  const submit = async () => {
+    if (!canSubmit || !patient || phase === "issuing") return;
     setPhase("issuing");
-    window.setTimeout(() => {
-      const fileName = attached ?? `RX-${patient.name.toUpperCase().replace(/[^A-Z]+/g, "-").replace(/^-|-$/g, "")}.pdf`;
-      const rx = issuePrescription(patient.id, {
+    setSubmitError(null);
+    const fileName =
+      attached ??
+      `RX-${patient.name.toUpperCase().replace(/[^A-Z]+/g, "-").replace(/^-|-$/g, "")}.pdf`;
+    try {
+      const rx = await issuePrescription(patient.id, {
         fileName,
         medications: meds
           .filter((m) => m.name.trim())
           .map((m) => ({
             name: m.name.trim(),
-            dosage: m.dosage.trim() || "—",
+            dosage: m.dosage.trim() || "As directed",
             frequency: m.frequency,
             duration: m.duration.trim() || "30 days",
           })),
@@ -79,7 +83,10 @@ export default function UploadPrescription({
       });
       setIssued(rx);
       setPhase("done");
-    }, 1100);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Failed to issue prescription");
+      setPhase("form");
+    }
   };
 
   const reset = () => {
@@ -376,10 +383,16 @@ export default function UploadPrescription({
                 </AnimatePresence>
               </div>
 
+              {submitError && (
+                <p role="alert" className="rounded-xl border border-crimson/40 bg-crimson/15 px-3 py-2 text-xs text-alabaster">
+                  {submitError}
+                </p>
+              )}
+
               {/* submit */}
               <motion.button
                 whileTap={canSubmit ? { scale: 0.97 } : undefined}
-                onClick={submit}
+                onClick={() => void submit()}
                 disabled={!canSubmit || phase === "issuing"}
                 className="btn-gold w-full py-3.5"
               >

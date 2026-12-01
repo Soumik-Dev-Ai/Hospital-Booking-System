@@ -1,6 +1,31 @@
-from datetime import datetime, date
+import json
+from datetime import datetime, date, time
+from typing import Any
 from uuid import UUID
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
+
+from core.encryption import decrypt_text
+
+
+def _check_bcrypt_bytes(v: str) -> str:
+    if len(v.encode("utf-8")) > 72:
+        raise ValueError("Password must not exceed 72 bytes")
+    return v
+
+
+def _check_strong_password(v: str) -> str:
+    v = _check_bcrypt_bytes(v)
+    if len(v) < 8:
+        raise ValueError("Password must be at least 8 characters")
+    return v
+
+
+def _strip_non_empty(v: str) -> str:
+    s = v.strip()
+    if not s:
+        raise ValueError("Value must not be empty")
+    return s
+
 
 # --- Webhook Payloads ---
 
@@ -38,8 +63,13 @@ class IntakeSummary(BaseModel):
 # --- API Schemas: Auth ---
 
 class LoginRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
+
+    @field_validator("password")
+    @classmethod
+    def check_pw_len(cls, v: str) -> str:
+        return _check_bcrypt_bytes(v)
 
 
 class TokenResponse(BaseModel):
@@ -54,7 +84,15 @@ class PatientOut(BaseModel):
     full_name: str
     email: str
     phone: str | None
+    medical_history: str | None = None
     created_at: datetime
+
+    @field_validator("medical_history", mode="before")
+    @classmethod
+    def decrypt_history(cls, v: Any) -> str | None:
+        if not v:
+            return None
+        return decrypt_text(str(v))
 
     model_config = {"from_attributes": True}
 
@@ -89,8 +127,6 @@ class AppointmentOverrideRequest(BaseModel):
 
 
 class AppointmentCompleteRequest(BaseModel):
-    """Phase 3 addendum: marks the appointment COMPLETED and creates/updates the
-    Prescription row with the doctor's narrative + ordered test checklist."""
     prescription_text: str
     checklist_tests: list[str] = []
 
@@ -110,6 +146,30 @@ class IntakeSubmissionOut(BaseModel):
     ai_model_version: str
 
     model_config = {"from_attributes": True}
+
+    @field_validator("raw_reply_text", mode="before")
+    @classmethod
+    def _decrypt_reply(cls, v):
+        if isinstance(v, str) and v.startswith("enc:"):
+            from core.encryption import decrypt_text
+            return decrypt_text(v)
+        return v
+
+    @field_validator("structured_summary", mode="before")
+    @classmethod
+    def _parse_summary(cls, v):
+        if isinstance(v, dict):
+            return v
+        if isinstance(v, str):
+            if v.startswith("enc:"):
+                from core.encryption import decrypt_json
+                return decrypt_json(v)
+            try:
+                parsed = json.loads(v)
+                return parsed if isinstance(parsed, dict) else {"raw": parsed}
+            except json.JSONDecodeError:
+                return {"raw": v}
+        return {}
 
 
 # --- API Schemas: Briefing ---
@@ -132,10 +192,10 @@ class AuditLogOut(BaseModel):
     action: str
     entity_type: str
     entity_id: UUID
-    metadata: dict | None
+    metadata: dict | None = Field(default=None, validation_alias="details")
     created_at: datetime
 
-    model_config = {"from_attributes": True}
+    model_config = {"from_attributes": True, "populate_by_name": True}
 
 
 # --- API Schemas: Settings ---
@@ -219,11 +279,76 @@ class DoctorOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# --- Clinical Services, TimeSlots & Service Records ---
+
+class ClinicalServiceOut(BaseModel):
+    id: UUID
+    name: str
+    department: str
+    duration: str
+    fee: int
+    prep_instructions: str | None = None
+    is_active: bool = True
+
+    model_config = {"from_attributes": True}
+
+
+class ClinicalServiceCreateRequest(BaseModel):
+    name: str
+    department: str
+    duration: str = "45 min"
+    fee: int = Field(ge=0, default=150)
+    prep_instructions: str | None = None
+    is_active: bool = True
+
+
+class TimeSlotOut(BaseModel):
+    id: UUID
+    doctor_id: UUID
+    date: date
+    start_time: time
+    end_time: time
+    is_booked: bool
+
+    model_config = {"from_attributes": True}
+
+
+class ServiceRecordCreateRequest(BaseModel):
+    clinical_service_id: UUID
+    booking_date: date
+    time_slot: str
+    doctor_id: UUID | None = None
+    notes: str | None = None
+
+
+class ServiceRecordOut(BaseModel):
+    id: UUID
+    patient_id: UUID
+    appointment_id: UUID | None = None
+    clinical_service_id: UUID | None = None
+    doctor_id: UUID | None = None
+    service_name: str
+    department: str
+    booking_date: date
+    time_slot: str
+    status: str
+    notes: str | None = None
+    result_summary: str | None = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 # --- Staff Auth ---
 
 class StaffLoginRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
+
+    @field_validator("password")
+    @classmethod
+    def check_pw_len(cls, v: str) -> str:
+        return _check_bcrypt_bytes(v)
 
 
 class StaffTokenResponse(BaseModel):
@@ -231,6 +356,7 @@ class StaffTokenResponse(BaseModel):
     token_type: str = "bearer"
     role: str
     doctor_id: UUID | None = None
+    full_name: str | None = None
 
 
 # --- Staff User Management ---
@@ -247,11 +373,26 @@ class StaffUserOut(BaseModel):
 
 
 class StaffUserCreateRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
-    role: str  # "DOCTOR" or "ADMIN"
+    role: str
     doctor_id: UUID | None = None
     full_name: str
+
+    _clean_name = field_validator("full_name")(_strip_non_empty)
+    _check_pw = field_validator("password")(_check_strong_password)
+
+
+class StaffUserUpdateRequest(BaseModel):
+    password: str | None = None
+    role: str | None = None
+    doctor_id: UUID | None = None
+    full_name: str | None = None
+
+    @field_validator("password")
+    @classmethod
+    def check_opt_pw(cls, v: str | None) -> str | None:
+        return _check_strong_password(v) if v is not None else v
 
 
 # --- Intake Summary (shared) ---
@@ -287,55 +428,53 @@ class PrescriptionOut(BaseModel):
     id: UUID
     appointment_id: UUID
     doctor_id: UUID | None
-    medication_name: str
-    dosage: str | None
-    frequency: str | None
-    duration: str | None
+    medication_name: str | None = None
+    dosage: str | None = None
+    frequency: str | None = None
+    duration: str | None = None
+    prescription_text: str | None = None
+    checklist_tests: list[str] | None = None
     status: str
-    notes: str | None
-    storage_url: str | None
+    notes: str | None = None
+    storage_url: str | None = None
     created_at: datetime
     updated_at: datetime
 
     model_config = {"from_attributes": True}
 
 
+class PrescriptionOutWithDoctor(PrescriptionOut):
+    doctor: "DoctorOut | None" = None
+
+
 # --- System Health ---
 
 class SystemHealthOut(BaseModel):
-    # Calendly health
     calendly_webhook_configured: bool
     calendly_24h_processed: int
     calendly_24h_failed: int
-    # Gmail watch health
     gmail_watch_active: bool
     gmail_watch_expiration: datetime | None
-    # DB health
     postgres_connected: bool
-    # AI provider health (bucket: "up" / "down" / "not-configured")
     ai_openrouter: str
     ai_nim: str
     ai_groq: str
     ai_cerebras: str
-    # AI usage distribution last 7d
     ai_provider_distribution: dict[str, int]
-    # Sheets sync
     last_sheets_sync_at: datetime | None
     last_sheets_sync_ok: bool
     last_sheets_sync_error: str | None
-    # Last cron runs
     recent_cron_runs: list["CronRunOut"]
-    # Criterion 6: HTTP request metrics (p95 latency, counts)
     http_metrics: dict | None = None
-    # Criterion 5: detailed Gmail watch health
     gmail_watch_health: dict | None = None
 
 
-# --- Appointment list now optionally includes doctor info ---
+# --- Appointment list with doctor & optional patient ---
 
 class AppointmentDoctorOut(AppointmentOut):
     ref_code: str | None = None
     doctor: "DoctorOut | None" = None
+    patient: "PatientOut | None" = None
 
 
 # --- Doctor management (admin) ---
@@ -345,8 +484,10 @@ class DoctorCreateRequest(BaseModel):
     specialty: str | None = None
     bio: str | None = None
     price_per_visit: int | None = None
-    email: str
+    email: EmailStr
     calendly_event_type_uri: str | None = None
+
+    _clean_name = field_validator("full_name")(_strip_non_empty)
 
 
 class DoctorUpdateRequest(BaseModel):
@@ -354,24 +495,20 @@ class DoctorUpdateRequest(BaseModel):
     specialty: str | None = None
     bio: str | None = None
     price_per_visit: int | None = None
-    email: str | None = None
+    email: EmailStr | None = None
     calendly_event_type_uri: str | None = None
-
-
-# --- Staff user management (admin) ---
-
-class StaffUserUpdateRequest(BaseModel):
-    password: str | None = None
-    role: str | None = None
-    doctor_id: UUID | None = None
-    full_name: str | None = None
 
 
 # --- Patient auth ---
 
 class PatientLoginRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
+
+    @field_validator("password")
+    @classmethod
+    def check_pw_len(cls, v: str) -> str:
+        return _check_bcrypt_bytes(v)
 
 
 class PatientTokenResponse(BaseModel):
@@ -382,12 +519,12 @@ class PatientTokenResponse(BaseModel):
 
 
 class PatientMagicLinkRequest(BaseModel):
-    email: str
+    email: EmailStr
 
 
 class PatientMagicVerifyRequest(BaseModel):
-    email: str
-    code: str  # 6-8 char OTP
+    email: EmailStr
+    code: str
 
 
 class MagicLinkSentResponse(BaseModel):
@@ -395,26 +532,16 @@ class MagicLinkSentResponse(BaseModel):
     message: str = "If an account with that email exists, a one-time login code has been emailed."
 
 
-# --- Prescription out with doctor info ---
-
-class PrescriptionOutWithDoctor(PrescriptionOut):
-    doctor: "DoctorOut | None" = None
-
-
 # --- Patient appointment (frontend-compatible shape) ---
-# Phase 2.1: adapter so the patient app doesn't have to do date math.
 
 class PatientAppointmentOut(BaseModel):
-    """Frontend-facing appointment shape consumed by AppointmentsHub +
-    RecordsView. day_offset / time are computed server-side from
-    Appointment.scheduled_at."""
     id: UUID
-    kind: str = "consult"            # "consult" | "service"
+    kind: str = "consult"
     title: str
     provider: str
     dept: str
     day_offset: int
-    time: str                        # "HH:MM"
+    time: str
     duration: str = "45 min"
     location: str = "In-clinic"
     status: str
@@ -426,7 +553,7 @@ class PatientAppointmentOut(BaseModel):
     created_at: datetime
 
 
-# --- Checklists (item-based, frontend-compatible) ---
+# --- Checklists ---
 
 class ChecklistItemOut(BaseModel):
     id: UUID | None = None
@@ -436,6 +563,8 @@ class ChecklistItemOut(BaseModel):
     placeholder: str | None = None
     required: bool = False
     position: int = 0
+
+    model_config = {"from_attributes": True}
 
 
 class ChecklistOut(BaseModel):
@@ -447,32 +576,42 @@ class ChecklistOut(BaseModel):
     submitted_at: datetime | None = None
     items: list[ChecklistItemOut] = []
 
+    model_config = {"from_attributes": True}
+
 
 class ChecklistSubmitRequest(BaseModel):
-    items: list[dict] = []   # [{"label": "...", "value": "..."}]
+    items: list[dict] = []
 
 
 class ChecklistCreateRequest(BaseModel):
     title: str
     assigned_for: str | None = None
     due_date: datetime | None = None
-    items: list[dict] = []   # [{"label": "...", "required": true, "placeholder": "..."}]
+    items: list[dict] = []
 
 
-# --- Patient registration ---
+# --- Patient registration & booking ---
 
 class PatientRegisterRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
     full_name: str
+    phone: str | None = None
 
+    _clean_name = field_validator("full_name")(_strip_non_empty)
+    _check_pw = field_validator("password")(_check_strong_password)
 
-# --- Patient appointment booking ---
 
 class PatientBookAppointmentRequest(BaseModel):
-    doctor_id: UUID
+    doctor_id: UUID | None = None
+    clinical_service_id: UUID | None = None
     scheduled_date: date
-    time_slot: str    # "HH:MM"
+    time_slot: str
     service_type: str = "consult"
     duration: str = "45 min"
     notes: str | None = None
+
+
+class PatientRescheduleRequest(BaseModel):
+    scheduled_date: date
+    time_slot: str

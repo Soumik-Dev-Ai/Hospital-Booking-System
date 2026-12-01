@@ -8,6 +8,8 @@ from core.circuit_breaker import calendly_breaker
 logger = get_logger(__name__)
 
 CALENDLY_API_BASE = "https://api.calendly.com"
+CALENDLY_AUTH_BASE = "https://auth.calendly.com"
+_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 
 
 class CalendlyClient:
@@ -21,9 +23,9 @@ class CalendlyClient:
         if self._token and self._token_expires_at and datetime.now(timezone.utc) < self._token_expires_at:
             return self._token
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.post(
-                f"{CALENDLY_API_BASE}/oauth/token",
+                f"{CALENDLY_AUTH_BASE}/oauth/token",
                 json={
                     "client_id": self.client_id,
                     "client_secret": self.client_secret,
@@ -42,15 +44,14 @@ class CalendlyClient:
         headers["Authorization"] = f"Bearer {token}"
         headers.setdefault("Content-Type", "application/json")
         url = path if path.startswith("http") else f"{CALENDLY_API_BASE}{path}"
-        async with httpx.AsyncClient() as client:
-            resp = await client.request(method, url, headers=headers, **kwargs)
-            return resp
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            return await client.request(method, url, headers=headers, **kwargs)
 
     async def cancel_event(self, event_uuid: str, reason: str = "Non-compliant with intake policy") -> dict:
         async def _inner() -> dict:
             resp = await self._request(
-                "DELETE",
-                f"/scheduled_events/{event_uuid}",
+                "POST",
+                f"/scheduled_events/{event_uuid}/cancellation",
                 json={"reason": reason},
             )
             resp.raise_for_status()

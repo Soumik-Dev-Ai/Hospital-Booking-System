@@ -36,11 +36,13 @@ function BrandMark() {
 export default function Header({
   tab,
   onTab,
+  onLogout,
 }: {
   tab: TabId;
   onTab: (t: TabId) => void;
+  onLogout?: () => void;
 }) {
-  const { doctor } = useWorkspace();
+  const { doctor, role } = useWorkspace();
   const now = useClock();
 
   const time = now.toLocaleTimeString("en-GB", {
@@ -78,19 +80,21 @@ export default function Header({
               </div>
             </div>
 
-            {/* Switch to Admin / Master Switcher */}
-            <button
-              type="button"
-              onClick={() => {
-                window.location.href = "/admin/";
-              }}
-              className="hidden md:flex items-center gap-1.5 rounded-full border border-champagne-400/40 bg-champagne-400/15 px-3 py-1 text-xs font-bold uppercase tracking-wider text-alabaster hover:bg-champagne-400/25 transition-all shadow-sm cursor-pointer"
-              title="Switch to Admin Console"
-            >
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Admin Console</span>
-              <ArrowLeftRight size={12} className="text-champagne-300" />
-            </button>
+            {/* Switch to Admin / Master Switcher (only shown to admin role) */}
+            {role === "admin" && (
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.href = "/admin/";
+                }}
+                className="hidden min-h-[44px] md:flex items-center gap-1.5 rounded-full border border-champagne-400/40 bg-champagne-400/15 px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-alabaster hover:bg-champagne-400/25 transition-all shadow-sm cursor-pointer"
+                title="Switch to Admin Console"
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span>Admin Console</span>
+                <ArrowLeftRight size={12} className="text-champagne-300" />
+              </button>
+            )}
           </div>
 
           <div className="hidden h-8 w-px bg-white/10 xl:block" />
@@ -161,13 +165,16 @@ export default function Header({
             {/* Top-Right Logout Button */}
             <button
               type="button"
-              onClick={() => {
-                try {
-                  localStorage.clear();
-                } catch {}
-                window.location.href = "/";
+              onClick={async () => {
+                const { logoutSession } = await import("../lib/api");
+                await logoutSession();
+                if (onLogout) {
+                  onLogout();
+                } else {
+                  window.location.href = "/";
+                }
               }}
-              className="flex items-center gap-1.5 rounded-full border border-warn-500/30 bg-warn-500/10 px-3 py-1.5 text-xs font-semibold text-warn-300 hover:bg-warn-500/20 transition-all cursor-pointer shadow-sm ml-1"
+              className="ml-1 flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-warn-500/30 bg-warn-500/10 px-3.5 py-1.5 text-xs font-semibold text-warn-300 shadow-sm transition-all hover:bg-warn-500/20"
               title="Sign out and return to Homepage"
             >
               <LogOut size={13} className="text-warn-400" />

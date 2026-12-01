@@ -66,18 +66,10 @@ class TestWebhookReplay:
             await replay_webhook(str(event.id), mock_db, {"role": "admin", "email": "a@b.com"})
 
     def test_webhooks_admin_router_registered(self):
-        """webhooks_admin router must be imported in api/__init__.py or api/routes.py."""
-        # Check api/routes.py for the webhooks_admin import/usage
-        routes_path = Path(__file__).parent.parent / "api" / "routes.py"
-        if routes_path.exists():
-            text = routes_path.read_text(encoding="utf-8")
-            # The route is defined inline in routes.py — just verify it exists
-            assert "/webhooks/gmail" in text or "webhooks_admin" in text, \
-                "webhook route should be present"
-        else:
-            init_path = Path(__file__).parent.parent / "api" / "__init__.py"
-            text = init_path.read_text(encoding="utf-8")
-            assert "webhooks_admin" in text
+        """webhooks_admin router must be registered in main.py."""
+        main_path = Path(__file__).parent.parent / "main.py"
+        text = main_path.read_text(encoding="utf-8")
+        assert "webhooks_admin" in text, "webhooks_admin router should be mounted in main.py"
 
     def test_replay_endpoint_exists(self):
         """The replay endpoint must exist at POST /api/admin/webhooks/{event_id}/replay."""
