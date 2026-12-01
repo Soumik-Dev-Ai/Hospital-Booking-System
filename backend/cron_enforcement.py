@@ -341,22 +341,34 @@ async def _send_briefing(sess, content: dict, cs, today: date, sheet_url: str | 
         sheet_section=sheet_section,
     )
 
-    await gmail_client.send_email(
-        to=settings.doctor_email,
-        subject=f"Daily Briefing — {today.strftime('%B %d, %Y')}{subject_suffix}",
-        html_body=html_body,
-    )
+    sent_at: datetime | None = None
+    try:
+        await gmail_client.send_email(
+            to=settings.doctor_email,
+            subject=f"Daily Briefing — {today.strftime('%B %d, %Y')}{subject_suffix}",
+            html_body=html_body,
+        )
+        sent_at = datetime.now(timezone.utc)
+    except Exception as mail_err:
+        logger.error("doctor_briefing_email_failed", error=str(mail_err))
 
-    briefing = DailyBriefing(
-        id=uuid.uuid4(),
-        date=today,
-        content=content,
-        sheet_url=sheet_url,
-        sent_at=datetime.now(timezone.utc),
-    )
-    sess.add(briefing)
+    briefing = (await sess.execute(select(DailyBriefing).where(DailyBriefing.date == today))).scalar_one_or_none()
+    if briefing is None:
+        briefing = DailyBriefing(
+            id=uuid.uuid4(),
+            date=today,
+            content=content,
+            sheet_url=sheet_url,
+            sent_at=sent_at,
+        )
+        sess.add(briefing)
+    else:
+        briefing.content = content
+        briefing.sheet_url = sheet_url
+        if sent_at is not None:
+            briefing.sent_at = sent_at
     await sess.commit()
-    logger.info("doctor_briefing_sent", sheet_url=sheet_url, sheets_sync_ok=sheets_sync_ok)
+    logger.info("doctor_briefing_recorded", sent=sent_at is not None, sheet_url=sheet_url, sheets_sync_ok=sheets_sync_ok)
 
 
 # Semaphore limiting concurrent email sends per cron run (Criterion 1: O-grade concurrency).
