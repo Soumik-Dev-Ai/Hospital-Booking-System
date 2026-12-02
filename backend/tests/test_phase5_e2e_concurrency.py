@@ -365,3 +365,38 @@ async def test_google_calendar_sync_on_book_reschedule_cancel(file_engine):
         async with maker() as s:
             await cancel_my_appointment(booked.id, db=s, patient_email="gcalpat@example.com")
         del_mock.assert_awaited_once_with("gcal:ev-123")
+
+
+@pytest.mark.asyncio
+async def test_sheets_client_sa_403_falls_back_to_oauth():
+    from services.sheets_client import SheetsClient
+
+    sc = SheetsClient()
+
+    class _FailSA:
+        def files(self):
+            return self
+        def list(self, **kw):
+            return self
+        def spreadsheets(self):
+            return self
+        def create(self, **kw):
+            return self
+        def execute(self):
+            if not sc._prefer_oauth:
+                raise RuntimeError("403 The caller does not have permission")
+            return {"files": [], "spreadsheetId": "oauth-sheet-123"}
+        def values(self):
+            return self
+        def update(self, **kw):
+            return self
+
+    with (
+        patch.object(SheetsClient, "configured", new_callable=PropertyMock, return_value=True),
+        patch.object(sc, "_oauth_creds", return_value=object()),
+        patch.object(sc, "_get_drive_service", return_value=_FailSA()),
+        patch.object(sc, "_get_sheets_service", return_value=_FailSA()),
+    ):
+        sid = await sc.get_or_create_spreadsheet(datetime(2026, 12, 1, tzinfo=timezone.utc))
+        assert sid == "oauth-sheet-123"
+        assert sc._prefer_oauth is True

@@ -88,6 +88,7 @@ class SheetsClient:
         self._drive_service = None
         self._spreadsheet_ids: dict[str, str] = {}
         self._creation_lock: asyncio.Lock | None = None
+        self._prefer_oauth: bool = False
 
     def _get_lock(self) -> asyncio.Lock:
         if self._creation_lock is None:
@@ -96,7 +97,7 @@ class SheetsClient:
 
     # --- service construction ---
 
-    def _creds(self):
+    def _sa_creds(self):
         if getattr(settings, "google_service_account_json", None):
             try:
                 import json
@@ -108,7 +109,29 @@ class SheetsClient:
             return ServiceAccountCredentials.from_service_account_file(
                 settings.google_sheets_service_account_file, scopes=_SCOPES,
             )
-        return Credentials(
+        return None
+
+    def _oauth_creds(self):
+        if settings.gmail_refresh_token and settings.gmail_client_id and settings.gmail_client_secret:
+            return Credentials(
+                token=None,
+                refresh_token=settings.gmail_refresh_token,
+                token_uri="https://oauth2.googleapis.com/token",
+                client_id=settings.gmail_client_id,
+                client_secret=settings.gmail_client_secret,
+                scopes=_SCOPES,
+            )
+        return None
+
+    def _creds(self):
+        if self._prefer_oauth:
+            oauth = self._oauth_creds()
+            if oauth is not None:
+                return oauth
+        sa = self._sa_creds()
+        if sa is not None:
+            return sa
+        return self._oauth_creds() or Credentials(
             token=None,
             refresh_token=settings.gmail_refresh_token,
             token_uri="https://oauth2.googleapis.com/token",
@@ -191,6 +214,27 @@ class SheetsClient:
                 logger.info("sheets_file_created", filename=filename, id=sid, url=_public_url(sid))
                 return sid
             except Exception as e:
+                if not self._prefer_oauth and self._oauth_creds() is not None:
+                    logger.warning("sheets_sa_create_fallback_to_oauth", filename=filename, error=str(e))
+                    self._prefer_oauth = True
+                    try:
+                        drive_result = await loop.run_in_executor(None, _drive_search)
+                        files = drive_result.get("files", [])
+                        if files:
+                            sid = files[0]["id"]
+                            self._spreadsheet_ids[filename] = sid
+                            logger.info("sheets_file_found_oauth", filename=filename, id=sid)
+                            return sid
+                    except Exception:
+                        pass
+                    try:
+                        sid = await loop.run_in_executor(None, _create_and_seed)
+                        self._spreadsheet_ids[filename] = sid
+                        logger.info("sheets_file_created_oauth", filename=filename, id=sid, url=_public_url(sid))
+                        return sid
+                    except Exception as oauth_err:
+                        logger.error("sheets_file_create_failed", filename=filename, error=str(oauth_err))
+                        return None
                 logger.error("sheets_file_create_failed", filename=filename, error=str(e))
                 return None
 

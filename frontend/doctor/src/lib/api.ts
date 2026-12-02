@@ -66,7 +66,7 @@ export async function logoutSession(): Promise<void> {
   }
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}, timeoutMs = 20000): Promise<T> {
+export async function apiFetch<T>(path: string, options: RequestInit = {}, timeoutMs = 45000): Promise<T> {
   const session = getStoredSession();
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {

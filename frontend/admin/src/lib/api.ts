@@ -75,7 +75,7 @@ export function getAuthToken(): string | null {
   return localStorage.getItem("aurelis_token");
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}, timeoutMs = 20000): Promise<T> {
+export async function apiFetch<T>(path: string, options: RequestInit = {}, timeoutMs = 45000): Promise<T> {
   const token = getAuthToken();
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {

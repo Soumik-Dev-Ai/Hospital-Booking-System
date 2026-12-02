@@ -40,7 +40,7 @@ type TokenResponse = {
   name?: string;
 };
 
-export async function request<T>(path: string, options: RequestInit = {}, token?: string, timeoutMs = 20000): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}, token?: string, timeoutMs = 45000): Promise<T> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   const headers = new Headers(options.headers);
