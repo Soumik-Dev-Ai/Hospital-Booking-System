@@ -3,9 +3,45 @@
   "outputDirectory": "frontend/dist",
   "installCommand": "npm --prefix frontend install",
   "buildCommand": "npm --prefix frontend run build",
-  "cleanUrls": true,
+  "cleanUrls": false,
   "trailingSlash": false,
   "rewrites": [
+    {
+      "source": "/home",
+      "destination": "/home.html"
+    },
+    {
+      "source": "/services",
+      "destination": "/services.html"
+    },
+    {
+      "source": "/physicians",
+      "destination": "/physicians.html"
+    },
+    {
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms.html"
+    },
+    {
+      "source": "/auth/callback",
+      "destination": "/auth/callback.html"
+    },
+    {
+      "source": "/patient-dashboard",
+      "destination": "/patient-dashboard.html"
+    },
+    {
+      "source": "/doctor-dashboard",
+      "destination": "/doctor-dashboard.html"
+    },
+    {
+      "source": "/admin-dashboard",
+      "destination": "/admin-dashboard.html"
+    },
     {
       "source": "/patient/:path*",
       "destination": "/patient/index.html"
