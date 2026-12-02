@@ -14,12 +14,14 @@ export function Footer() {
             A private practice for people who expect more from their health: precision
             diagnostics, at-home care and specialist counsel, delivered with absolute discretion.
           </p>
-          <div className="mt-6 flex gap-2.5">
-            {["@aurelis.health", "+1 (212) 555-0147"].map((c) => (
-              <span key={c} className="chip">
-                {c}
-              </span>
-            ))}
+          <div className="mt-6 flex flex-wrap gap-2.5">
+            <a
+              href="mailto:hospitalbookingsystem.0512@gmail.com"
+              className="chip transition hover:border-gold/40 hover:text-gold-soft"
+            >
+              hospitalbookingsystem.0512@gmail.com
+            </a>
+            <span className="chip">IST · UTC+05:30</span>
           </div>
         </div>
 

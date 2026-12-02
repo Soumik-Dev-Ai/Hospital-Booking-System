@@ -4,27 +4,30 @@ import { LegalPage, type LegalPillar, type LegalSection } from "@/components/sit
 export const metadata: Metadata = {
   title: "Privacy Policy · Aurelis Private Medical Concierge",
   description:
-    "How Aurelis collects, encrypts, uses, and safeguards patient scheduling, clinical intake, and Google OAuth account data.",
+    "Truthful disclosure of the personal, scheduling, clinical intake, AI triage, and Google account data processed by Aurelis.",
 };
 
 const PILLARS: LegalPillar[] = [
   {
     icon: "lock",
-    badge: "At-Rest Security",
-    title: "Fernet Encrypted PHI",
-    detail: "Sensitive intake context and patient summaries are encrypted at rest and transported solely over TLS.",
+    badge: "Field Encryption",
+    title: "Fernet-Encrypted Clinical Text",
+    detail:
+      "Medical history notes, patient intake replies, and structured summaries are Fernet-encrypted before PostgreSQL storage.",
   },
   {
     icon: "shield",
-    badge: "Google Limited Use",
-    title: "Strict OAuth Scopes",
-    detail: "Google sign-in and calendar permissions are used strictly for authentication and appointment coordination.",
+    badge: "OAuth 2.0",
+    title: "Minimal Login Scopes",
+    detail:
+      "Patient and staff Google sign-in requests only OpenID, email, and basic profile scopes—never your personal inbox or calendar.",
   },
   {
     icon: "user",
-    badge: "Patient Sovereignty",
-    title: "Zero Ad Monetization",
-    detail: "Aurelis never sells, rents, or shares patient records or Google user data with third-party advertisers.",
+    badge: "No Tracking Ads",
+    title: "Zero Ad Sharing or Card Storage",
+    detail:
+      "We run no third-party advertising trackers, do not sell user data, and do not collect or store payment card numbers.",
   },
 ];
 
@@ -34,57 +37,64 @@ const SECTIONS: LegalSection[] = [
     index: "01",
     heading: "Information We Collect",
     paragraphs: [
-      "When you create an account, sign in with Google, or schedule a consultation through Aurelis, we collect only the details necessary to operate private concierge care.",
+      "Aurelis collects only the account, scheduling, and pre-visit clinical details required to book consultations, prepare doctor briefings, and coordinate care.",
     ],
     bullets: [
-      "Account identity: full name, email address, and role assignment",
-      "Scheduling records: selected service, physician, time slot, and booking status",
-      "Pre-visit intake: symptoms, intake checklist responses, and uploaded clinical notes",
-      "Security telemetry: rate-limit counters and request audit timestamps",
+      "Identity & auth: full name, email address, optional phone number, and bcrypt-hashed password (if set)",
+      "Appointments: selected service or doctor, scheduled date/time (IST), 8-character reference code, and status",
+      "Clinical records: checklist answers, medical history notes, patient email replies, and doctor prescriptions",
+      "Security state: signed 60-minute JWT sessions, Redis token revocation IDs, and API rate-limit counters",
     ],
   },
   {
-    id: "usage-and-protection",
+    id: "encryption-and-storage",
     index: "02",
-    heading: "How We Use & Protect Data",
+    heading: "How Data Is Stored & Encrypted",
     paragraphs: [
-      "All collected information is dedicated to scheduling consultations, generating structured physician preparation briefs, sending pre-visit compliance notifications, and safeguarding portal integrity.",
-      "Protected health fields are encrypted at rest via Fernet symmetric cryptography, stored in access-controlled databases, and separated strictly between Patient, Doctor, and Operations consoles.",
+      "All web and API traffic runs over HTTPS/TLS. Sensitive free-text clinical fields—specifically medical history, inbound patient intake replies, and AI-extracted clinical summaries—are encrypted at the application layer with Fernet symmetric encryption before database persistence.",
+      "Operational scheduling attributes such as your name, email, phone number, appointment timestamps, and booking reference codes are stored in TLS-protected PostgreSQL on Supabase so lookups, slot locking, and reminders operate reliably. Ephemeral rate-limit counters, magic-link single-use guards, and logged-out JWT blacklists are stored over TLS (rediss://) in Upstash Redis.",
+    ],
+  },
+  {
+    id: "subprocessors-and-ai",
+    index: "03",
+    heading: "Infrastructure & AI Intake Processing",
+    paragraphs: [
+      "To operate the service reliably across frontend portals, scheduling APIs, background queues, and pre-visit clinical intake parsing, Aurelis relies on dedicated infrastructure and inference providers:",
+    ],
+    bullets: [
+      "Vercel & Render: static portal hosting and FastAPI backend API execution",
+      "Supabase & Upstash: TLS PostgreSQL database and TLS Redis cache/job queue",
+      "AI structuring (OpenRouter / NVIDIA NIM): parses inbound intake text into chief complaint, severity, and completeness score",
+      "No ad networks or data brokers: submitted clinical text is never used to serve ads or sold to third parties",
     ],
   },
   {
     id: "google-api-compliance",
-    index: "03",
-    heading: "Google User Data & API Disclosure",
+    index: "04",
+    heading: "Google Account & Workspace Integrations",
     paragraphs: [
-      "Signing in through Google OAuth requests only basic identity scopes (email address and profile name) to establish your verified session.",
-      "Authorized clinic administrators connect Google Calendar, Google Sheets, and clinic Gmail services strictly to synchronize booked appointments, maintain monthly clinic logs, and process patient intake reminders.",
+      "When you sign in via Google, Aurelis requests only openid, email, and profile scopes to verify your identity and assign your portal session (Patient, Doctor, or Admin). We never store your Google password.",
+      "Separately, clinic-side backend integrations use the clinic's own authorized Google Service Account and Gmail OAuth credentials strictly to: (a) create, reschedule, or delete consultation events on the clinic's Google Calendar, (b) record appointment status rows in monthly clinic Google Sheets (\"Patient Intake - <Month> YYYY\"), (c) prepare optional briefing documents in Google Docs, and (d) send booking notifications or read patient intake replies via the clinic Gmail inbox.",
     ],
     callout: {
       label: "Google API Services User Data Policy",
-      text: "Aurelis's use and transfer of information received from Google APIs strictly adhere to the Google API Services User Data Policy, including the Limited Use requirements.",
+      text: "Aurelis uses information received from Google APIs strictly for user authentication and clinic scheduling workflows, in adherence with the Google API Services User Data Policy, including Limited Use requirements.",
     },
   },
   {
     id: "retention-and-rights",
-    index: "04",
-    heading: "Retention & Patient Controls",
+    index: "05",
+    heading: "Your Controls, Retention & Contact",
     paragraphs: [
-      "We retain account and appointment data only while required to deliver care coordination or satisfy applicable clinical recordkeeping obligations.",
+      "Signed-in patients can directly view upcoming appointments, reschedule or cancel bookings, submit pre-visit checklists, and read intake summaries or issued prescriptions inside the Patient Portal. Logged-out JWT tokens are blacklisted in Redis immediately upon sign-out.",
+      "Automated self-serve account deletion is not built into the portal UI; instead, you may request account correction, export, or deletion at any time by emailing our clinic operator directly, and you may revoke Google sign-in access anytime from your Google Account security settings.",
     ],
     bullets: [
-      "Cancel upcoming bookings directly in your Patient Portal",
-      "Revoke OAuth consent anytime via Google Account Permissions",
-      "Request profile updates or eligible account deletion",
-      "Inspect your upcoming schedule and submitted intake status",
-    ],
-  },
-  {
-    id: "privacy-contact",
-    index: "05",
-    heading: "Data Protection Contact",
-    paragraphs: [
-      "For privacy requests, record access inquiries, or security disclosures, contact the Aurelis Compliance Desk directly at hospitalbookingsystem.0512@gmail.com.",
+      "Cancel or reschedule bookings anytime in the Patient Portal",
+      "Revoke Google OAuth access via myaccount.google.com/permissions",
+      "Request data correction or erasure: hospitalbookingsystem.0512@gmail.com",
+      "Redis rate limits & blacklists expire automatically by TTL",
     ],
   },
 ];
@@ -92,10 +102,10 @@ const SECTIONS: LegalSection[] = [
 export default function PrivacyPage() {
   return (
     <LegalPage
-      eyebrow="Privacy & Data Protection"
+      eyebrow="Privacy Policy"
       title="Privacy Policy"
-      subtitle="Aurelis treats your clinical and personal information as a fiduciary trust. Below is a transparent breakdown of what data is collected, how it is encrypted, and the controls you retain."
-      lastUpdated="Effective December 2026"
+      subtitle="A clear, accurate account of what information Aurelis actually collects, which fields are Fernet-encrypted, which cloud & AI providers process requests, and how to exercise your rights."
+      lastUpdated="Updated December 2026"
       crossLink={{ href: "/terms", label: "Terms of Service →" }}
       pillars={PILLARS}
       sections={SECTIONS}
