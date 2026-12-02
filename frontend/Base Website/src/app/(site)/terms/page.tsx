@@ -1,43 +1,85 @@
 import type { Metadata } from "next";
-import { LegalPage, type LegalSection } from "@/components/site/LegalPage";
+import { LegalPage, type LegalPillar, type LegalSection } from "@/components/site/LegalPage";
 
 export const metadata: Metadata = {
   title: "Terms of Service · Aurelis Private Medical Concierge",
   description:
-    "Public terms governing use of the Aurelis Medical Concierge booking platform, portals, and scheduling workflows.",
+    "Public terms governing use of the Aurelis Medical Concierge scheduling platform, clinical intake workflows, and role-isolated portals.",
 };
+
+const PILLARS: LegalPillar[] = [
+  {
+    icon: "medical",
+    badge: "Clinical Boundary",
+    title: "Scheduling & Coordination",
+    detail: "Aurelis streamlines concierge booking and intake prep; it never replaces urgent or emergency care.",
+  },
+  {
+    icon: "clock",
+    badge: "24h / 48h Window",
+    title: "Intake Compliance Rules",
+    detail: "Timely pre-visit intake ensures physicians arrive briefed ahead of your scheduled appointment.",
+  },
+  {
+    icon: "check",
+    badge: "Portal Security",
+    title: "Role-Verified Accounts",
+    detail: "Patient, Doctor, and Operations workspaces enforce isolated credentials and transparent audit trails.",
+  },
+];
 
 const SECTIONS: LegalSection[] = [
   {
-    heading: "1. Scope of Service & Medical Disclaimer",
+    id: "service-scope",
+    index: "01",
+    heading: "Platform Scope & Medical Disclaimer",
     paragraphs: [
-      "Aurelis provides digital appointment scheduling, pre-visit medical intake collection, physician preparation briefs, and care coordination tools.",
-      "This platform does not provide emergency medical services or automated diagnosis. If you are experiencing a medical emergency, contact local emergency services immediately rather than waiting for an appointment or portal response.",
+      "Aurelis provides private consultation booking, pre-visit medical intake collection, structured clinical briefing preparation, and automated appointment notifications.",
+      "The platform facilitates scheduling and preparation between patients and licensed clinic personnel and does not provide automated diagnoses.",
+    ],
+    callout: {
+      label: "Emergency Care Notice",
+      text: "Aurelis is not monitored for life-threatening emergencies. If you experience severe symptoms or an urgent medical emergency, dial your local emergency services or visit the nearest emergency department immediately.",
+    },
+  },
+  {
+    id: "accounts-conduct",
+    index: "02",
+    heading: "Accounts & Acceptable Use",
+    paragraphs: [
+      "Users must supply truthful identity and clinical intake details and protect account credentials from unauthorized access.",
+    ],
+    bullets: [
+      "Maintain accurate contact email and appointment details",
+      "Do not probe, scrape, or bypass API rate-limit controls",
+      "Staff and physician workspaces are restricted to invited personnel",
+      "Report suspected unauthorized session activity promptly",
     ],
   },
   {
-    heading: "2. Accounts & Portal Access",
+    id: "booking-compliance",
+    index: "03",
+    heading: "Appointments & Intake Compliance",
     paragraphs: [
-      "You agree to provide accurate identity and clinical intake details and to safeguard access to your signed-in account. Role-restricted portals (Patient Portal, Doctor Desk, and Admin Console) are strictly limited to authorized individuals.",
-      "Any unauthorized scraping, automated abuse, credential sharing, or attempted bypass of security controls may result in immediate suspension of access.",
+      "Each confirmed booking relies on timely pre-visit intake readiness. Automated reminders are dispatched prior to scheduled consultations so patients can submit required checklists or clinical notes.",
+      "Incomplete intake dossiers within the clinic cutoff window may result in automated follow-up alerts or booking cancellation per clinic policy, unless overridden by an attending staff member.",
     ],
   },
   {
-    heading: "3. Appointments & Intake Compliance",
+    id: "integrations-availability",
+    index: "04",
+    heading: "Integrations & Service Availability",
     paragraphs: [
-      "Patients are expected to complete required pre-visit intake checklists ahead of their scheduled consultation window. Appointments without required intake documentation inside the clinic compliance cutoff may trigger automated reminders or cancellation in accordance with clinic policy.",
+      "Aurelis connects with external cloud providers including Google OAuth, Google Calendar, Google Workspace APIs, and notification relays to keep schedules synchronized.",
+      "While resilient fallbacks and queues are maintained, Aurelis is not liable for temporary interruptions caused by upstream third-party network outages or revoked external permissions.",
     ],
   },
   {
-    heading: "4. Availability & External Integrations",
+    id: "terms-updates",
+    index: "05",
+    heading: "Revisions & Contact",
     paragraphs: [
-      "While Aurelis maintains redundant cloud infrastructure, calendar synchronization, and automated notifications, uninterrupted availability of third-party providers (such as Google OAuth, Google Calendar, or email delivery networks) is not guaranteed beyond reasonable operational care.",
-    ],
-  },
-  {
-    heading: "5. Updates & Contact",
-    paragraphs: [
-      "We may update these Terms of Service as platform capabilities evolve; continued use after updates constitutes acceptance of the revised terms. Questions may be directed to hospitalbookingsystem.0512@gmail.com.",
+      "These public Terms of Service may be updated periodically to reflect operational improvements or regulatory guidance. Continued use of the platform following posted updates constitutes acceptance. Reach our team at hospitalbookingsystem.0512@gmail.com.",
     ],
   },
 ];
@@ -45,10 +87,12 @@ const SECTIONS: LegalSection[] = [
 export default function TermsPage() {
   return (
     <LegalPage
+      eyebrow="Platform Governance"
       title="Terms of Service"
-      subtitle="These terms govern your access to the Aurelis concierge platform, consultation booking flows, and associated patient and clinical portals."
+      subtitle="Clear, transparent terms governing consultation booking, pre-visit intake preparation, and portal access across the Aurelis Private Medical Concierge platform."
       lastUpdated="Effective December 2026"
       crossLink={{ href: "/privacy", label: "Privacy Policy →" }}
+      pillars={PILLARS}
       sections={SECTIONS}
     />
   );
