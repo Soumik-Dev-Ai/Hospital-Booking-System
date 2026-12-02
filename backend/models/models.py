@@ -304,7 +304,7 @@ class ClinicSettings(Base):
     reminder_hours_before = Column(Integer, nullable=False, default=24)
     compliance_threshold_pct = Column(Integer, nullable=False, default=70)
     daily_cron_time = Column(String(5), nullable=False, default="08:00")
-    dry_run_mode = Column(Boolean, nullable=False, default=True)
+    dry_run_mode = Column(Boolean, nullable=False, default=False)
 
 
 class StaffUser(Base):

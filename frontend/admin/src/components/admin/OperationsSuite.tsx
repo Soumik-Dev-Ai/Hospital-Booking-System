@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  getStoredSession,
   fetchLiveSystemHealth,
   fetchLiveAuditLogs,
   fetchLiveStaffUsers,
@@ -609,7 +610,7 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                       <span className="text-[10px] text-forest-400 font-mono">
                         {x.id ? `ID: ${x.id.slice(0, 8)}...` : "System Account"}
                       </span>
-                      {x.email !== "hospitalbookingsystem.0512@gmail.com" && (
+                      {x.email.toLowerCase() !== (getStoredSession()?.user?.email || "").toLowerCase() && (
                         <button
                           type="button"
                           onClick={() => handleDeleteStaff(x.email, x.id)}

@@ -13,6 +13,7 @@ jobs:
         working-directory: backend
     env:
       APP_ENV: production
+      DRY_RUN_MODE: "false"
       CLINIC_TIMEZONE: ${{ vars.CLINIC_TIMEZONE || 'Asia/Kolkata' }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       REDIS_URL: ${{ secrets.REDIS_URL }}

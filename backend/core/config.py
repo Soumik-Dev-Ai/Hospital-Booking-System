@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 60
     phi_encryption_key: str = ""
-    master_admin_email: str = "hospitalbookingsystem.0512@gmail.com"
+    master_admin_email: str = ""
     doctor_email: str = "doctor@clinic.com"
     doctor_password_hash: str = ""
 
@@ -49,12 +49,12 @@ class Settings(BaseSettings):
 
     # Clinic / Cron defaults
     clinic_name: str = "Alder & Sage"
-    clinic_timezone: str = "UTC"
+    clinic_timezone: str = "Asia/Kolkata"
     warning_hours_before: int = 48
     reminder_hours_before: int = 24
     compliance_threshold_pct: int = 70
     daily_cron_time: str = "08:00"
-    dry_run_mode: bool = True
+    dry_run_mode: bool = False
 
     # Integrations: Google, Calendly, AI, Alerts
     google_client_id: str = ""
@@ -97,6 +97,16 @@ class Settings(BaseSettings):
     moderation_api_key: Optional[str] = None
     moderation_api_url: Optional[str] = None
     sendgrid_api_key: Optional[str] = None
+
+    @field_validator("clinic_timezone", mode="before")
+    @classmethod
+    def normalize_clinic_timezone(cls, v):
+        if isinstance(v, str):
+            val = v.strip()
+            if val.upper() in ("UTC+05:30", "UTC+5:30", "+05:30", "IST"):
+                return "Asia/Kolkata"
+            return val or "Asia/Kolkata"
+        return v
 
     @field_validator("cors_origins", mode="before")
     @classmethod

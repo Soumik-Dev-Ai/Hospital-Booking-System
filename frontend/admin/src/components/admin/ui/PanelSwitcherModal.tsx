@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { getStoredSession } from "@/lib/api";
 
 interface PanelOption {
   id: "admin" | "doctor" | "patient";
@@ -113,7 +114,7 @@ export function PanelSwitcherModal({
                       Master Panel Switcher
                     </h3>
                     <p className="text-[10px] font-mono uppercase tracking-wider text-forest-400">
-                      hospitalbookingsystem.0512@gmail.com
+                      {getStoredSession()?.user?.email || "Administrator"}
                     </p>
                   </div>
                 </div>

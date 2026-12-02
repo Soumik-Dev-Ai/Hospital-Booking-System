@@ -203,14 +203,13 @@ async def check_rate_limit(key: str, max_hits: int, window_seconds: int) -> bool
     return True
 
 
-MASTER_ADMIN_EMAILS = {
-    os.getenv("MASTER_ADMIN_EMAIL", "hospitalbookingsystem.0512@gmail.com").lower().strip(),
-    "hospitalbookingsystem.0512@gmail.com",
-}
+def _master_admin_emails() -> set[str]:
+    raw = os.getenv("MASTER_ADMIN_EMAIL") or settings.master_admin_email or ""
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
 
 
 def is_master_account(email: str | None) -> bool:
-    return bool(email and email.strip().lower() in MASTER_ADMIN_EMAILS)
+    return bool(email and email.strip().lower() in _master_admin_emails())
 
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security_bearer)) -> str:

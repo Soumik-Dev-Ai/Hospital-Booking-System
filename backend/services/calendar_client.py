@@ -64,7 +64,11 @@ class GoogleCalendarClient:
             "start": {"dateTime": s_utc.isoformat(), "timeZone": settings.clinic_timezone},
             "end": {"dateTime": e_utc.isoformat(), "timeZone": settings.clinic_timezone},
         }
-        if attendee_emails and not getattr(settings, "google_service_account_json", None):
+        using_sa = bool(
+            getattr(settings, "google_service_account_json", None)
+            or settings.google_sheets_service_account_file
+        )
+        if attendee_emails and not using_sa:
             # Service accounts without Domain-Wide Delegation cannot invite attendees directly
             body["attendees"] = [{"email": e} for e in attendee_emails if e]
 
