@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
 import { GATEWAY_SCENE, SITE_SCENE, setScene } from "@/lib/scene";
@@ -133,15 +134,28 @@ export default function GatewayPage() {
         initial={{ opacity: 0 }}
         animate={{ opacity: leaving ? 0 : 1 }}
         transition={{ duration: 0.4, delay: leaving ? 0 : 0.9 }}
-        className="absolute inset-x-0 bottom-7 flex items-center justify-center gap-4"
+        className="absolute inset-x-0 bottom-7 z-10 flex flex-wrap items-center justify-center gap-4 px-4"
       >
-        <span className="text-[0.6rem] font-bold uppercase tracking-[0.3em] text-alabaster/30">
-          Phase 1 · The Base Website
-        </span>
+        <Link
+          href="/home"
+          className="text-[0.6rem] font-bold uppercase tracking-[0.28em] text-alabaster/45 transition hover:text-gold-soft"
+        >
+          Overview
+        </Link>
         <span className="h-3 w-px bg-alabaster/15" />
-        <span className="text-[0.6rem] font-bold uppercase tracking-[0.3em] text-alabaster/30">
-          Phase 2 · The Auth Engine
-        </span>
+        <Link
+          href="/privacy"
+          className="text-[0.6rem] font-bold uppercase tracking-[0.28em] text-alabaster/45 transition hover:text-gold-soft"
+        >
+          Privacy Policy
+        </Link>
+        <span className="h-3 w-px bg-alabaster/15" />
+        <Link
+          href="/terms"
+          className="text-[0.6rem] font-bold uppercase tracking-[0.28em] text-alabaster/45 transition hover:text-gold-soft"
+        >
+          Terms of Service
+        </Link>
       </motion.div>
     </div>
   );
