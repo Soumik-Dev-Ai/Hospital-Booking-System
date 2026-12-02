@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     google_service_account_json: str = ""
     google_sheets_api_key: Optional[str] = None
     google_calendar_id: str = "primary"
+    google_calendar_public_url: str = ""
     google_sheets_lock_file: str = "/tmp/patient_intake_sheets.lock"
 
     calendly_client_id: str = ""

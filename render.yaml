@@ -51,7 +51,9 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GOOGLE_CALENDAR_ID
-        value: primary
+        value: hospitalbookingsystem.0512@gmail.com
+      - key: GOOGLE_CALENDAR_PUBLIC_URL
+        value: https://calendar.google.com/calendar/embed?src=hospitalbookingsystem.0512%40gmail.com&ctz=Asia%2FKolkata
       - key: GMAIL_CLIENT_ID
         sync: false
       - key: GMAIL_CLIENT_SECRET

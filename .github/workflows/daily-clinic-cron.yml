@@ -21,7 +21,8 @@ jobs:
       PHI_ENCRYPTION_KEY: ${{ secrets.PHI_ENCRYPTION_KEY }}
       MASTER_ADMIN_EMAIL: ${{ secrets.MASTER_ADMIN_EMAIL }}
       DOCTOR_EMAIL: ${{ secrets.DOCTOR_EMAIL }}
-      GOOGLE_CALENDAR_ID: ${{ vars.GOOGLE_CALENDAR_ID || 'primary' }}
+      GOOGLE_CALENDAR_ID: ${{ vars.GOOGLE_CALENDAR_ID || 'hospitalbookingsystem.0512@gmail.com' }}
+      GOOGLE_CALENDAR_PUBLIC_URL: ${{ vars.GOOGLE_CALENDAR_PUBLIC_URL || 'https://calendar.google.com/calendar/embed?src=hospitalbookingsystem.0512%40gmail.com&ctz=Asia%2FKolkata' }}
       GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
