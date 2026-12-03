@@ -3,9 +3,12 @@ import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import settings
 from core.database import async_session_factory
 from core.logging import get_logger
 from models import GmailWatchState
@@ -37,7 +40,15 @@ async def check_watch_health(sess: AsyncSession) -> dict:
 
 async def renew_gmail_watch() -> dict:
     """Call Gmail users.watch() and persist updated GmailWatchState expiration."""
-    res = await gmail_client.watch()
+    try:
+        res = await gmail_client.watch()
+    except (HttpError, RefreshError) as exc:
+        logger.warning(
+            "gmail_watch_renewal_skipped",
+            topic=settings.gmail_topic_name,
+            error=str(exc),
+        )
+        return {"active": False, "skipped": True, "error": str(exc)}
     now = datetime.now(timezone.utc)
     exp_ms = int(res.get("expiration", 0))
     expiration = (

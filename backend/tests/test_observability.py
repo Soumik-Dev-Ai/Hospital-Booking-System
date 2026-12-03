@@ -178,3 +178,17 @@ class TestCronCorrelationId:
         source = inspect.getsource(run_enforcement)
         assert "correlation_id()" in source
         assert "cron_enforcement_started" in source
+
+    @pytest.mark.asyncio
+    async def test_gmail_watch_renewal_skips_missing_pubsub_topic(self):
+        """renew_gmail_watch must degrade gracefully on HttpError 404 instead of crashing cron."""
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from googleapiclient.errors import HttpError
+        from jobs.gmail_watch_renewal import renew_gmail_watch
+
+        resp = MagicMock(status=404, reason="Not Found")
+        err = HttpError(resp=resp, content=b'{"error": {"message": "Resource not found"}}')
+        with patch("jobs.gmail_watch_renewal.gmail_client.watch", new=AsyncMock(side_effect=err)):
+            out = await renew_gmail_watch()
+        assert out["active"] is False
+        assert out["skipped"] is True
