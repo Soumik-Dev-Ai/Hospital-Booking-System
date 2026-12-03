@@ -188,7 +188,56 @@ class TestCronCorrelationId:
 
         resp = MagicMock(status=404, reason="Not Found")
         err = HttpError(resp=resp, content=b'{"error": {"message": "Resource not found"}}')
-        with patch("jobs.gmail_watch_renewal.gmail_client.watch", new=AsyncMock(side_effect=err)):
+        with patch("jobs.gmail_watch_renewal.gmail_client.watch", new=AsyncMock(side_effect=err)), \
+             patch("jobs.gmail_watch_renewal.check_and_send_expiry_reminders", new=AsyncMock(return_value={"sent": False})):
             out = await renew_gmail_watch()
         assert out["active"] is False
         assert out["skipped"] is True
+
+    @pytest.mark.asyncio
+    async def test_expiry_reminder_emails_env_recipient_within_24h(self):
+        """check_and_send_expiry_reminders must email ALERT_RECIPIENT_EMAIL ~1 day before expiry."""
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import AsyncMock, patch
+        from jobs.gmail_watch_renewal import check_and_send_expiry_reminders
+
+        now = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)
+        issued_6d_ago = (now - timedelta(days=6, hours=4)).isoformat()
+        send_mock = AsyncMock(return_value="msg-1")
+
+        with patch("jobs.gmail_watch_renewal._get_redis", new=AsyncMock(return_value=None)), \
+             patch("jobs.gmail_watch_renewal.check_watch_health", new=AsyncMock(return_value={"active": True, "hours_remaining": 144.0})), \
+             patch("jobs.gmail_watch_renewal.gmail_client.send_email", new=send_mock), \
+             patch.dict("os.environ", {
+                 "ALERT_RECIPIENT_EMAIL": "ops-alert@example.com",
+                 "GMAIL_REFRESH_TOKEN": "1//fake-token",
+                 "GMAIL_REFRESH_TOKEN_ISSUED_AT": issued_6d_ago,
+                 "GMAIL_OAUTH_REFRESH_TTL_DAYS": "7",
+             }):
+            res = await check_and_send_expiry_reminders(now=now)
+        assert res["sent"] is True
+        assert res["recipient"] == "ops-alert@example.com"
+        assert send_mock.call_args.kwargs["to"] == "ops-alert@example.com"
+
+    @pytest.mark.asyncio
+    async def test_expiry_reminder_skips_when_healthy_and_fresh(self):
+        """No reminder email sent when both watch and refresh token have >36h remaining."""
+        from datetime import datetime, timezone
+        from unittest.mock import AsyncMock, patch
+        from jobs.gmail_watch_renewal import check_and_send_expiry_reminders
+
+        now = datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc)
+        send_mock = AsyncMock()
+
+        with patch("jobs.gmail_watch_renewal._get_redis", new=AsyncMock(return_value=None)), \
+             patch("jobs.gmail_watch_renewal.check_watch_health", new=AsyncMock(return_value={"active": True, "hours_remaining": 150.0})), \
+             patch("jobs.gmail_watch_renewal.gmail_client.send_email", new=send_mock), \
+             patch.dict("os.environ", {
+                 "ALERT_RECIPIENT_EMAIL": "ops-alert@example.com",
+                 "GMAIL_REFRESH_TOKEN": "1//fake-token",
+                 "GMAIL_REFRESH_TOKEN_ISSUED_AT": now.isoformat(),
+                 "GMAIL_OAUTH_REFRESH_TTL_DAYS": "7",
+             }):
+            res = await check_and_send_expiry_reminders(now=now)
+        assert res["sent"] is False
+        send_mock.assert_not_awaited()

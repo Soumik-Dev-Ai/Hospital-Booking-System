@@ -62,3 +62,5 @@ services:
         sync: false
       - key: GMAIL_TOPIC_NAME
         sync: false
+      - key: ALERT_RECIPIENT_EMAIL
+        sync: false

@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     gmail_topic_name: str = ""
     gmail_push_service_account_email: str = ""
     gmail_push_audience: str = ""
+    gmail_refresh_token_issued_at: str = ""
+    gmail_oauth_refresh_ttl_days: int = 7
+    alert_recipient_email: str = ""
 
     openrouter_base_url: str = ""
     openrouter_api_key: str = ""

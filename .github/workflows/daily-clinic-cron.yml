@@ -35,6 +35,9 @@ jobs:
       GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
       GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
       GMAIL_TOPIC_NAME: ${{ secrets.GMAIL_TOPIC_NAME }}
+      ALERT_RECIPIENT_EMAIL: ${{ secrets.ALERT_RECIPIENT_EMAIL }}
+      GMAIL_REFRESH_TOKEN_ISSUED_AT: ${{ vars.GMAIL_REFRESH_TOKEN_ISSUED_AT }}
+      GMAIL_OAUTH_REFRESH_TTL_DAYS: ${{ vars.GMAIL_OAUTH_REFRESH_TTL_DAYS || '7' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -55,6 +58,5 @@ jobs:
       - name: Drain queued async tasks (arq burst mode)
         run: arq worker.WorkerSettings --burst
 
-      - name: Renew Gmail Pub/Sub watch lease
-        if: ${{ env.GMAIL_TOPIC_NAME != '' }}
+      - name: Renew Gmail watch & check token expiry reminders
         run: python -m jobs.gmail_watch_renewal
