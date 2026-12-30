@@ -11,11 +11,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from jose import JWTError, jwt
-from passlib.context import CryptContext
+import bcrypt
 
 from .config import settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security_bearer = HTTPBearer()
 
 _EPHEMERAL_FALLBACK: dict[str, tuple[str, float]] = {}
@@ -79,14 +78,14 @@ def verify_pubsub_token(authorization_header: str | None) -> bool:
 def hash_password(password: str) -> str:
     if len(password.encode("utf-8")) > 72:
         raise ValueError("Password must be at most 72 bytes")
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
 
 
 def verify_password(plain: str, hashed: str) -> bool:
     if not plain or not hashed or len(plain.encode("utf-8")) > 72:
         return False
     try:
-        return pwd_context.verify(plain, hashed)
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("ascii"))
     except Exception:
         return False
 
@@ -112,45 +111,50 @@ def verify_access_token(token: str) -> dict | None:
         return None
 
 
+def _require_revocation_store() -> None:
+    if settings.app_env.lower() in {"prod", "production"}:
+        raise HTTPException(503, "Session verification unavailable", headers={"Retry-After": "30"})
+
+
 async def is_token_blacklisted(token: str) -> bool:
-    """Check if a JWT's jti is revoked in Redis or local fallback cache."""
+    """Honor local denials first. Production also requires the shared store."""
+    payload = verify_access_token(token)
+    jti = payload.get("jti") if payload else None
+    if not jti:
+        return settings.app_env.lower() in {"prod", "production"}
+    if jti in _REVOKED_FALLBACK:
+        if _REVOKED_FALLBACK[jti] > time.time():
+            return True
+        _REVOKED_FALLBACK.pop(jti, None)
+    from core.redis_client import get_redis_or_none
     try:
-        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
-        jti = payload.get("jti")
-        if not jti:
-            return False
-        now = time.time()
-        if jti in _REVOKED_FALLBACK:
-            if _REVOKED_FALLBACK[jti] > now:
-                return True
-            _REVOKED_FALLBACK.pop(jti, None)
-        from core.redis_client import get_redis_or_none
         redis = await get_redis_or_none()
         if redis is not None:
             return bool(await redis.get(f"blacklist:{jti}"))
-        return False
     except Exception:
-        return False
+        pass
+    _require_revocation_store()
+    return False
 
 
 async def blacklist_token(token: str) -> None:
-    """Revoke a JWT until its natural expiry in Redis and local fallback cache."""
+    """Never acknowledge a production logout if publication failed."""
+    payload = verify_access_token(token)
+    if not payload or not payload.get("jti"):
+        return
+    jti = payload["jti"]
+    now = time.time()
+    ttl = max(int(payload["exp"] - now) + 1, 1)
+    _prune_dict(_REVOKED_FALLBACK, now)
+    _REVOKED_FALLBACK[jti] = now + ttl
+    from core.redis_client import get_redis_or_none
     try:
-        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
-        jti = payload.get("jti")
-        if not jti:
-            return
-        exp = payload.get("exp", 0)
-        ttl = max(int(exp - datetime.now(timezone.utc).timestamp()), 1)
-        now = time.time()
-        _prune_dict(_REVOKED_FALLBACK, now)
-        _REVOKED_FALLBACK[jti] = now + ttl
-        from core.redis_client import get_redis_or_none
         redis = await get_redis_or_none()
-        if redis is not None:
-            await redis.setex(f"blacklist:{jti}", ttl, "1")
+        if redis is not None and await redis.setex(f"blacklist:{jti}", ttl, "1"):
+            return
     except Exception:
         pass
+    _require_revocation_store()
 
 
 async def store_ephemeral_token(key: str, value: str, ttl_seconds: int = 300) -> None:
@@ -232,10 +236,9 @@ async def require_doctor(credentials: HTTPAuthorizationCredentials = Depends(sec
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
     user_email = (payload.get("sub") or "").strip().lower()
     role = (payload.get("role") or "").lower()
-    expected_doc = (settings.doctor_email or "").strip().lower()
     if not user_email:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
-    if is_master_account(user_email) or role in ("doctor", "admin") or (expected_doc and user_email == expected_doc):
+    if role in ("doctor", "admin"):
         return user_email
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
 
@@ -278,12 +281,12 @@ async def get_current_staff(
     if not user_email:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
 
-    is_master = is_master_account(user_email)
-    if not is_master and role not in ("doctor", "admin"):
+    is_master = role == "admin" and is_master_account(user_email)
+    if role not in ("doctor", "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff role required")
     return {
         "email": user_email,
-        "role": "admin" if (is_master and role not in ("doctor", "admin")) else role,
+        "role": role,
         "doctor_id": payload.get("doctor_id"),
         "is_master": is_master,
     }

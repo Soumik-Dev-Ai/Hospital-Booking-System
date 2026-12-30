@@ -1,3 +1,4 @@
+import asyncio
 import time
 import redis.asyncio as aioredis
 from .config import settings
@@ -20,17 +21,32 @@ async def get_redis() -> aioredis.Redis:
     return redis_client
 
 
-async def get_redis_or_none() -> aioredis.Redis | None:
-    """Return a reachable Redis client, or None with 30s backoff when unreachable."""
+_probe: asyncio.Task[aioredis.Redis | None] | None = None
+
+
+async def _probe_redis() -> aioredis.Redis | None:
     global _redis_down_until
-    now = time.monotonic()
-    if now < _redis_down_until:
-        return None
     try:
         client = await get_redis()
-        await client.ping()
+        # Only bound the optional local fallback. Deployed brokers retain
+        # the configured socket/connect timeouts for revocation checks.
+        budget = 0.2 if settings.app_env.lower() in {"development", "test"} else None
+        async with asyncio.timeout(budget):
+            await client.ping()
         _redis_down_until = 0.0
         return client
     except Exception:
-        _redis_down_until = now + 30.0
+        _redis_down_until = time.monotonic() + 30.0
         return None
+
+
+async def get_redis_or_none() -> aioredis.Redis | None:
+    """Share one in-flight ping per event loop, with 30s backoff on failure."""
+    global _probe
+    if time.monotonic() < _redis_down_until:
+        return None
+    loop = asyncio.get_running_loop()
+    if _probe is None or _probe.done() or _probe.get_loop() is not loop:
+        _probe = loop.create_task(_probe_redis())
+    # A disconnected caller must not cancel other requests' shared probe.
+    return await asyncio.shield(_probe)

@@ -7,7 +7,6 @@ Tracks:
 
 All data lives in-process. Multi-worker deployments need an external store (Prometheus, etc.).
 """
-import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any

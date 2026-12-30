@@ -1,17 +1,13 @@
 """SQLAlchemy ORM models for Alder & Sage clinic."""
 
 import uuid
-from datetime import datetime, date, time
 from enum import Enum as PyEnum
-from decimal import Decimal
-from typing import List, Optional
 
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, Time,
-    Enum, Float, ForeignKey, Index, Integer, String, Text,
+    Enum, ForeignKey, Index, Integer, String, Text,
     Table, UniqueConstraint, func,
 )
-from sqlalchemy.types import DECIMAL as SADecimal
 from sqlalchemy.dialects.postgresql import UUID as PGSUUID
 from sqlalchemy.orm import relationship, declarative_base
 

@@ -1,7 +1,6 @@
 """Pydantic v2 schemas for request / response validation."""
 
 from datetime import date, datetime, time
-from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
 

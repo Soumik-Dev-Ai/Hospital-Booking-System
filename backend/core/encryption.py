@@ -16,27 +16,29 @@ existing data remains readable during migration.
 import json
 from typing import Any
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from core.config import settings
 from core.logging import get_logger
 
 logger = get_logger("encryption")
 
-_fernet: Fernet | None = None
-_fernet_key: str | None = None
+def keyring(primary: str, previous: str = "") -> MultiFernet:
+    keys = [primary, *(key.strip() for key in previous.split(",") if key.strip())]
+    return MultiFernet([Fernet(key.encode("ascii")) for key in keys])
 
 
-def _get_fernet() -> Fernet | None:
-    global _fernet, _fernet_key
-    key = settings.phi_encryption_key
-    if not key:
-        _fernet, _fernet_key = None, None
+def _get_fernet() -> MultiFernet | None:
+    if not settings.phi_encryption_key:
         return None
-    if _fernet is None or _fernet_key != key:
-        _fernet = Fernet(key.encode("utf-8"))
-        _fernet_key = key
-    return _fernet
+    return keyring(settings.phi_encryption_key, settings.phi_previous_keys)
+
+
+def rotate_text(value: str) -> str:
+    ring = _get_fernet()
+    if not ring or not value.startswith("enc:"):
+        raise ValueError("Rotation requires configured keys and an encrypted value")
+    return "enc:" + ring.rotate(value[4:].encode("ascii")).decode("ascii")
 
 
 def encrypt_text(plaintext: str) -> str:

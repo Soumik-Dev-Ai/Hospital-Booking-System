@@ -3,7 +3,7 @@ import os
 from functools import lru_cache
 from typing import List, Optional, Union
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./alder_sage.db"
     async_database_url: str = "sqlite+aiosqlite:///./alder_sage.db"
     database_ssl_root_cert: str = ""
+    db_pool_recycle_seconds: int | None = Field(default=None, gt=0)
+    db_warm_connections: int = Field(default=10, ge=0, le=10)
     redis_url: str = "redis://localhost:6379/0"
 
     # Security & JWT
@@ -38,12 +40,14 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 60
     phi_encryption_key: str = ""
+    phi_previous_keys: str = ""
     master_admin_email: str = ""
     doctor_email: str = "doctor@clinic.com"
     doctor_password_hash: str = ""
 
     # Rate limits (per 60s window)
     rate_limit_auth: int = 5
+    rate_limit_catalogue: int = 120
     rate_limit_public: int = 30
     rate_limit_general: int = 100
 
@@ -81,6 +85,11 @@ class Settings(BaseSettings):
     gmail_oauth_refresh_ttl_days: int = 7
     alert_recipient_email: str = ""
 
+    # Credentials alone must never authorize an intake destination.
+    approved_intake_endpoint: str = ""
+    approved_intake_provider: str = ""
+    approved_intake_model: str = ""
+    approved_schedule_sheet: bool = False
     openrouter_base_url: str = ""
     openrouter_api_key: str = ""
     openrouter_model: str = ""
@@ -161,7 +170,7 @@ class Settings(BaseSettings):
 
 @lru_cache()
 def get_settings() -> Settings:
-    return Settings()
+    return Settings(_env_file=None) if os.getenv("OUTPATIENT_OFFLINE") == "1" else Settings()
 
 
 settings = get_settings()

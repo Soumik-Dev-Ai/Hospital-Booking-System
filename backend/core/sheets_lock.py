@@ -12,7 +12,6 @@ the same: process-wide exclusive lock, auto-released on file close or process ex
 """
 import asyncio
 import contextlib
-import os
 import pathlib
 
 from core.config import settings

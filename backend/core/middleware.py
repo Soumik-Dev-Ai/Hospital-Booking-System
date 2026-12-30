@@ -1,4 +1,6 @@
 import time
+import math
+import hashlib
 import uuid
 from collections import defaultdict
 from fastapi import FastAPI, Request
@@ -12,7 +14,7 @@ from core.metrics import metrics
 
 logger = get_logger("middleware")
 
-_SKIP_RATE_LIMIT_PATHS = {"/health", "/api/health", "/api/v1/health", "/docs", "/openapi.json", "/redoc", "/favicon.ico"}
+_SKIP_RATE_LIMIT_PATHS = {"/ready", "/health", "/api/health", "/api/v1/health", "/docs", "/openapi.json", "/redoc", "/favicon.ico"}
 _AUTH_PREFIXES = (
     "/api/v1/auth/login",
     "/api/v1/auth/staff/login",
@@ -34,6 +36,7 @@ class RequestTracingMiddleware(BaseHTTPMiddleware):
     """Bind per-request correlation_id, log duration, and record http.* metrics."""
 
     async def dispatch(self, request: Request, call_next):
+        path = request.url.path
         req_id = request.headers.get("x-request-id") or str(uuid.uuid4())
         structlog.contextvars.bind_contextvars(correlation_id=req_id)
         start = time.perf_counter()
@@ -48,6 +51,8 @@ class RequestTracingMiddleware(BaseHTTPMiddleware):
             metrics.increment("http.requests.total")
             metrics.increment(f"http.status.{status_code // 100}xx")
             metrics.observe("http.request.duration", duration)
+            if status_code == 409 and "appointments" in path:
+                metrics.increment("booking.conflicts")
             logger.info(
                 "http_request",
                 method=request.method,
@@ -104,17 +109,39 @@ class UnifiedSecurityMiddleware(BaseHTTPMiddleware):
             now = time.monotonic()
             self._prune(now, window)
 
-            scope_seg = path if is_auth else (path.split("/")[3] if len(path.split("/")) > 3 else "root")
-            key = f"{ip}:{scope_seg}"
+            # Keep auth quotas tied to the network. Only verified staff claims
+            # receive per-account read buckets. Authorization still runs downstream.
+            principal = ip
+            scope = next((prefix for prefix in _AUTH_PREFIXES if path.startswith(prefix)), "general")
+            if path.startswith("/api/patient/") and not is_auth:
+                scope = "patient"
+            if is_public:
+                scope = "slot-search"
+                if path in {"/api/v1/public/clinic", "/api/v1/public/services", "/api/v1/public/doctors"}:
+                    scope = path
+                    max_req = settings.rate_limit_catalogue
+            elif request.method == "GET" and not is_auth:
+                from core.security import verify_access_token
+                scheme, _, token = request.headers.get("authorization", "").partition(" ")
+                claims = (verify_access_token(token) or {}) if scheme.lower() == "bearer" else {}
+                if claims.get("role") in ("admin", "doctor") and claims.get("sub"):
+                    principal = "staff:" + hashlib.sha256(claims["sub"].lower().encode()).hexdigest()
+                    scope = path if path in {
+                        "/api/appointments", "/api/patients", "/api/doctor/appointments", "/api/admin/worklist",
+                        "/api/v1/service-records", "/api/v1/admin/patients/compliance",
+                    } else "staff-read"
+            key = f"{principal}:{scope}"
             timestamps = self._buckets[key]
             timestamps[:] = [t for t in timestamps if t > now - window]
 
             if len(timestamps) >= max_req:
                 if is_auth:
                     self._violations[ip] += 1
-                    retry_after = int(min(2.0 ** self._violations[ip], 300))
+                    retry_after = max(1, math.ceil(timestamps[0] + window - now), min(2 ** min(self._violations[ip], 9), 300))
                 else:
-                    retry_after = max(1, int(timestamps[0] + window - now))
+                    retry_after = max(1, math.ceil(timestamps[0] + window - now))
+                metrics.increment("http.status.4xx")
+                metrics.increment("http.rate_limited")
                 return JSONResponse(
                     status_code=429,
                     content={"detail": "Rate limit exceeded"},
@@ -139,6 +166,8 @@ class UnifiedSecurityMiddleware(BaseHTTPMiddleware):
             metrics.increment("http.requests.total")
             metrics.increment(f"http.status.{status_code // 100}xx")
             metrics.observe("http.request.duration", duration)
+            if status_code == 409 and "appointments" in path:
+                metrics.increment("booking.conflicts")
             structlog.contextvars.unbind_contextvars("correlation_id")
 
         # 4. Security headers
@@ -147,6 +176,9 @@ class UnifiedSecurityMiddleware(BaseHTTPMiddleware):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+        if status_code == 200 and path in {"/api/v1/public/services", "/api/v1/public/doctors"}:
+            response.headers["Cache-Control"] = "private, max-age=60, must-revalidate"
 
         # 5. No-store cache on all PHI / authenticated API routes
         if path.startswith("/api") and not path.startswith(("/api/v1/public/", "/api/health")):
