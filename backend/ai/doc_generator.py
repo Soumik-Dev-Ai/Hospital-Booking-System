@@ -6,7 +6,6 @@ This is an OPTIONAL per-patient export artifact (see build prompt §2 "Note on s
 Postgres remains the system of record; the Doc is a human-readable convenience for the doctor.
 """
 import asyncio
-import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

@@ -51,6 +51,7 @@ class GoogleCalendarClient:
         duration_minutes: int = 45,
         description: str = "",
         attendee_emails: list[str] | None = None,
+        event_id: str | None = None,
         calendar_id: str | None = None,
     ) -> str | None:
         if not self.configured:
@@ -64,6 +65,8 @@ class GoogleCalendarClient:
             "start": {"dateTime": s_utc.isoformat(), "timeZone": settings.clinic_timezone},
             "end": {"dateTime": e_utc.isoformat(), "timeZone": settings.clinic_timezone},
         }
+        if event_id:
+            body["id"] = event_id
         using_sa = bool(
             getattr(settings, "google_service_account_json", None)
             or settings.google_sheets_service_account_file
@@ -82,6 +85,8 @@ class GoogleCalendarClient:
             logger.info("gcal_event_created", event_id=ev_id)
             return f"gcal:{ev_id}" if ev_id else None
         except Exception as exc:
+            if event_id and getattr(getattr(exc, "resp", None), "status", None) == 409:
+                return f"gcal:{event_id}"
             logger.warning("gcal_create_failed", error=str(exc))
             return None
 
@@ -129,6 +134,8 @@ class GoogleCalendarClient:
             logger.info("gcal_event_deleted", event_id=ev_id)
             return True
         except Exception as exc:
+            if getattr(getattr(exc, "resp", None), "status", None) in (404, 410):
+                return True
             logger.warning("gcal_delete_failed", event_id=ev_id, error=str(exc))
             return False
 

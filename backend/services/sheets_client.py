@@ -58,27 +58,15 @@ def _public_url(spreadsheet_id: str) -> str:
 
 
 def _row_values(row: dict) -> list:
-    """Convert a dict row to a list of values matching COLUMNS order."""
-    def _iso(v): return v.isoformat() if hasattr(v, "isoformat") and v else ""
+    """Keep the existing column positions, excluding contact and clinical details."""
+    def iso(name):
+        value = row.get(name)
+        return value.isoformat() if value else ""
     return [
-        row.get("ref_code", ""),
-        row.get("appointment_id", ""),
-        row.get("patient_name", ""),
-        row.get("patient_email", ""),
-        row.get("patient_phone") or "",
-        row.get("calendly_event_uuid", ""),
-        _iso(row.get("scheduled_at")),
-        row.get("status", ""),
-        _iso(row.get("warning_sent_at")),
-        _iso(row.get("reminder_sent_at")),
-        _iso(row.get("auto_cancelled_at")),
-        row.get("override_reason") or "",
-        _iso(row.get("created_at")),
-        _iso(row.get("updated_at")),
-        row.get("ai_provider") or "",
-        row.get("ai_model") or "",
-        "" if row.get("completeness_score") is None else str(row["completeness_score"]),
-        row.get("summary_link") or "",
+        row.get("ref_code", ""), str(row.get("appointment_id", "")),
+        "", "", "", "", iso("scheduled_at"), row.get("status", ""),
+        iso("warning_sent_at"), iso("reminder_sent_at"), iso("auto_cancelled_at"),
+        "", iso("created_at"), iso("updated_at"), "", "", "", "",
     ]
 
 
@@ -148,7 +136,7 @@ class SheetsClient:
 
     @property
     def configured(self) -> bool:
-        return bool(
+        return settings.approved_schedule_sheet and bool(
             getattr(settings, "google_service_account_json", None)
             or settings.google_sheets_service_account_file
             or settings.gmail_refresh_token
@@ -275,17 +263,11 @@ class SheetsClient:
         if sid is None:
             return None
 
-        def _iso(v): return v.isoformat() if v else ""
-
-        row = [
-            ref_code, str(appointment_id), patient_name, patient_email, patient_phone or "",
-            calendly_event_uuid, scheduled_at.isoformat(), status,
-            _iso(warning_sent_at), _iso(reminder_sent_at), _iso(auto_cancelled_at),
-            override_reason or "", _iso(created_at), _iso(updated_at),
-            ai_provider or "", ai_model or "",
-            "" if completeness_score is None else str(completeness_score),
-            summary_link or "",
-        ]
+        row = _row_values({
+            "ref_code": ref_code, "appointment_id": appointment_id, "scheduled_at": scheduled_at,
+            "status": status, "warning_sent_at": warning_sent_at, "reminder_sent_at": reminder_sent_at,
+            "auto_cancelled_at": auto_cancelled_at, "created_at": created_at, "updated_at": updated_at,
+        })
 
         loop = asyncio.get_event_loop()
 

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>North · Outpatient desk</title>
+<link rel="stylesheet" href="/desk.css"><script src="/desk.js" defer></script>
+</head>
+<body>
+<header><div class="wrap row"><span class="mark" aria-hidden="true">✚</span><strong>North &nbsp; / &nbsp; Outpatient review</strong><span class="tag">Synthetic only</span></div></header>
+<main class="wrap">
+<div id="notice" role="alert" hidden></div>
+<section id="login">
+<p class="label">Workstation sign-in</p><h1>Outpatient desk</h1>
+<p>Practice a visit across staff roles. This exercise uses a local identity simulator. All records disappear when you stop the server.</p>
+<form id="start"><label>Staff role<select name="alias">
+<option value="desk">Reception · desk</option><option value="schedule">Scheduling · schedule</option>
+<option value="nurse">Nursing · nurse</option><option value="doctor">Clinician · doctor</option>
+<option value="lead">Operations · lead</option><option value="audit">Auditor · audit</option>
+<option value="cover">Emergency cover · cover</option></select></label>
+<button>Request training code</button></form>
+<form id="verify" hidden><label>Six-digit code from the local terminal<input name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="off" required></label><button>Sign in</button></form>
+</section>
+<section id="desk" hidden>
+<div class="row"><div><p class="label" id="who"></p><h1>Visit queue</h1></div>
+<div class="row right"><button class="ghost" id="refresh">Refresh</button><button id="logout">Sign out</button></div></div>
+<p class="advice">Urgent concern? Contact the on-duty nurse immediately and confirm a live handoff. Never wait for this queue. Use the clinical system for orders, prescribing and results.</p>
+<div id="rollout" aria-live="polite"></div>
+<div id="tools"></div><div class="row" id="counts"></div>
+<div id="cases"></div><div id="log"></div>
+</section>
+</main></body></html>

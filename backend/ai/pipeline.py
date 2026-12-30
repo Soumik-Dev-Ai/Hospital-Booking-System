@@ -4,14 +4,10 @@ Uses a cheap router model (Groq) for triage, then a multi-agent setup
 (Extractor Agent + Critic Agent) for parsing complex medical intake forms.
 """
 
-import json
 import logging
 from typing import Any, Optional
 
-import httpx
-from tenacity import retry, stop_after_attempt, wait_exponential
 
-from config.settings import settings
 from utils.tracing import set_trace_id, get_trace_id
 from services.ai_provider import parse_intake_with_fallback
 from services.ai_edge_cases import (
@@ -22,7 +18,6 @@ from services.ai_edge_cases import (
     sanitize_incoming_text,
 )
 from ai.doc_generator import generate_intake_doc
-import uuid
 
 logger = logging.getLogger(__name__)
 

@@ -14,7 +14,6 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from config.settings import settings
 from database.models import QuarantinedUser
-from database.schemas import LoginRequest
 
 logger = logging.getLogger(__name__)
 

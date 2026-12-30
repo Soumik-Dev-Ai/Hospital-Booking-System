@@ -1,5 +1,5 @@
 """pipeline/notifications.py — send intake request emails with Ref token."""
-import logging
+from datetime import datetime, timezone
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -14,7 +14,9 @@ logger = get_logger("notifications")
 async def send_intake_request_email(ctx, appointment_id: str, correlation_id: str = "") -> dict:
     """Send an intake-request email to a patient with a hidden Ref: #<ref_code> token."""
     from uuid import UUID as _UUID
-    from models import Appointment
+    from zoneinfo import ZoneInfo
+    from services.scheduling import utc
+    from models import Appointment, AppointmentStatus
     from core.database import async_session_factory
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
@@ -33,6 +35,10 @@ async def send_intake_request_email(ctx, appointment_id: str, correlation_id: st
             logger.warning("intake_email_skip_no_appointment", appointment_id=appointment_id)
             return {"sent": False, "reason": "appointment_not_found"}
 
+        if apt.status not in (AppointmentStatus.PENDING_INTAKE, AppointmentStatus.WARNED):
+            return {"sent": False, "reason": "intake_no_longer_pending"}
+        if utc(apt.scheduled_at) <= datetime.now(timezone.utc):
+            return {"sent": False, "reason": "visit_elapsed"}
         patient = apt.patient
         if not patient:
             logger.warning("intake_email_skip_no_patient", appointment_id=appointment_id)
@@ -49,7 +55,7 @@ async def send_intake_request_email(ctx, appointment_id: str, correlation_id: st
         html_body = template.render(
             ref_code=ref_code,
             clinic_name=settings.clinic_name,
-            appointment_date=apt.scheduled_at.strftime("%B %d, %Y at %I:%M %p") if apt.scheduled_at else "",
+            appointment_date=utc(apt.scheduled_at).astimezone(ZoneInfo(settings.clinic_timezone)).strftime("%B %d, %Y at %I:%M %p %Z") if apt.scheduled_at else "",
         )
 
         subject = f"Intake Request — {settings.clinic_name}"

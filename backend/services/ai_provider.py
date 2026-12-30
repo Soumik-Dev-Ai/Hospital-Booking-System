@@ -70,8 +70,14 @@ class AIProvider:
         override = getattr(self, "_configured_override", None)
         if override is not None:
             return bool(override)
-        # Model is dynamically resolved if empty/auto; base_url and api_key are sufficient
-        return bool(self.base_url and self.api_key)
+        return bool(self.api_key and self._approved())
+
+    def _approved(self):
+        return (self.name == settings.approved_intake_provider
+                and self.base_url.startswith("https://")
+                and self.base_url == settings.approved_intake_endpoint.rstrip("/")
+                and self.model == settings.approved_intake_model
+                and self.model.strip().lower() not in {"", "auto", "dynamic", "none", "openrouter/auto"})
 
     def _build_response_format(self) -> dict:
         if self.supports_json_schema:
@@ -148,7 +154,9 @@ class AIProvider:
         return candidates or ["openrouter/auto"]
 
     async def _chat_complete(self, raw_reply_text: str) -> str:
-        candidates = await self._get_candidate_models()
+        if not self._approved():
+            raise RuntimeError("External intake processing has not been approved")
+        candidates = [self.model]
         last_exception = None
 
         url = f"{self.base_url}/chat/completions"

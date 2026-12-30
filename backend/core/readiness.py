@@ -10,7 +10,7 @@ REVISION = "0006_staff_worklists"
 
 
 async def probe(factory):
-    async with asyncio.timeout(4), factory() as db:
+    async with asyncio.timeout(15), factory() as db:
         if db.bind.dialect.name == "postgresql":
             if await db.scalar(text("select version_num from alembic_version")) != REVISION:
                 raise RuntimeError("Apply the current Alembic migration before starting")
@@ -34,7 +34,7 @@ async def probe_web(factory):
     """Authenticated traffic relies on both the schema and shared revocations."""
     from core.redis_client import get_redis_or_none
 
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(20):
         await probe(factory)
         broker = await get_redis_or_none()
         if settings.app_env.lower() in ("prod", "production") and broker is None:
@@ -49,7 +49,7 @@ async def prepare_web(factory):
         async with factory() as db:
             await db.execute(text("select status from appointments where false"))
 
-    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+    async with asyncio.timeout(25), asyncio.TaskGroup() as tasks:
         for _ in range(settings.db_warm_connections):
             tasks.create_task(connect())
 

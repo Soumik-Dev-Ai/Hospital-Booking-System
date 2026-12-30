@@ -1,13 +1,6 @@
-"""
-services/gemini_client.py — Legacy Gemini AI path (kept for tests and
-environments where OpenRouter/NIM are not configured).
-
-Uses Gemini SDK's native structured output when available.
-"""
-import asyncio
-import json
-
-import google.generativeai as genai
+"""Structured intake adapter. No client or connection until approval is verified."""
+from google import genai
+from google.genai import types
 
 from schemas.schemas import IntakeSummary
 from core.config import settings
@@ -42,15 +35,19 @@ INTAKE_SCHEMA_DESCRIPTION = """{
 class GeminiClient:
     def __init__(self):
         self.model_name = settings.gemini_model
-        genai.configure(api_key=settings.gemini_api_key)
-        self.model = genai.GenerativeModel(
-            model_name=self.model_name,
-            system_instruction=SYSTEM_PROMPT,
-            generation_config=genai.GenerationConfig(
-                response_mime_type="application/json",
-                response_schema=IntakeSummary,
-            ),
-        )
+        self.endpoint = "https://generativelanguage.googleapis.com"
+
+    def _approved(self):
+        return bool(settings.approved_intake_provider == "gemini" and settings.gemini_api_key
+                    and self.model_name and settings.approved_intake_model == self.model_name
+                    and settings.approved_intake_endpoint == self.endpoint)
+
+    async def _generate(self, prompt, config=None):
+        if not self._approved():
+            raise RuntimeError("No approved Gemini intake destination")
+        options = types.HttpOptions(base_url=self.endpoint, timeout=30000)
+        async with genai.Client(api_key=settings.gemini_api_key, vertexai=False, http_options=options).aio as api:
+            return await api.models.generate_content(model=self.model_name, contents=prompt, config=config)
 
     async def parse_intake(self, raw_reply_text: str) -> IntakeSummary:
         prompt = (
@@ -59,21 +56,20 @@ class GeminiClient:
             f"Schema:\n{INTAKE_SCHEMA_DESCRIPTION}\n\n"
             f"Patient email:\n{raw_reply_text}"
         )
-        loop = asyncio.get_event_loop()
-        response = await loop.run_in_executor(None, lambda: self.model.generate_content(prompt))
-        raw = response.text.strip()
-        parsed = json.loads(raw)
-        summary = IntakeSummary.model_validate(parsed)
+        response = await self._generate(prompt, types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT, response_mime_type="application/json",
+            response_schema=IntakeSummary,
+        ))
+        summary = IntakeSummary.model_validate_json(response.text or "")
         metrics.increment("ai.gemini.success")
         logger.info("gemini_parse_success", completeness=summary.completeness_score)
         return summary
 
     async def health_check(self) -> bool:
-        if not settings.gemini_api_key:
+        if not self._approved():
             return False
         try:
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, lambda: self.model.generate_content("hi"))
+            await self._generate("hi")
             return True
         except Exception:
             return False

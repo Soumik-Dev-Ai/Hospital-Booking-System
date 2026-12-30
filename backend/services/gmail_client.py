@@ -54,13 +54,13 @@ class GmailClient:
         async def _inner():
             svc = self._get_service()
             if svc is None:
-                logger.info("gmail_not_configured_skipped", to=to, subject=subject)
+                logger.info("gmail_not_configured_skipped")
                 return "unconfigured-skipped"
             sent = await loop.run_in_executor(
                 None,
                 lambda: svc.users().messages().send(userId="me", body=body).execute(),
             )
-            logger.info("gmail_sent", to=to, subject=subject, message_id=sent.get("id"))
+            logger.info("gmail_sent", message_id=sent.get("id"))
             return sent.get("id")
 
         return await gmail_breaker.call(_inner)
@@ -68,16 +68,16 @@ class GmailClient:
     async def history_list(self, start_history_id: str) -> dict:
         loop = asyncio.get_event_loop()
         svc = self._get_service()
-        result = await loop.run_in_executor(
-            None,
-            lambda: svc.users().history().list(
-                userId="me",
-                startHistoryId=start_history_id,
-                labelId="INBOX",
-                historyTypes=["messageAdded"],
-            ).execute(),
-        )
-        return result
+        changes = []
+        token = None
+        while True:
+            result = await loop.run_in_executor(None, lambda: svc.users().history().list(
+                userId="me", startHistoryId=start_history_id, labelId="INBOX",
+                historyTypes=["messageAdded"], pageToken=token).execute())
+            changes.extend(result.get("history", []))
+            token = result.get("nextPageToken")
+            if not token:
+                return {**result, "history":changes}
 
     async def get_message(self, message_id: str) -> dict | None:
         loop = asyncio.get_event_loop()

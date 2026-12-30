@@ -1,9 +1,7 @@
 """Arq task definitions for background agents."""
 
-import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from itertools import groupby
 
 from arq import create_pool
 from redis.asyncio import ConnectionPool as RedisPool
@@ -14,7 +12,7 @@ from config.settings import settings
 from utils.tracing import set_trace_id, get_trace_id
 from utils.alerts import notify_failure
 
-from database.models import Appointment, Checklist, ServiceRecord, AppointmentStatus
+from database.models import Appointment, AppointmentStatus
 from services.sheets_client import sheets_client
 
 logger = logging.getLogger(__name__)
@@ -48,7 +46,7 @@ async def send_patient_reminders(ctx: dict) -> int:
     trace_id = set_trace_id("patient-reminder")
     logger.info("[trace=%s] Starting patient reminder engine", trace_id)
 
-    redis = ctx["redis"]
+    ctx["redis"]
     now = datetime.now(timezone.utc)
     tomorrow = now + timedelta(hours=24)
     
@@ -88,9 +86,9 @@ async def send_doctor_briefings(ctx: dict) -> int:
     trace_id = set_trace_id("doctor-briefing")
     logger.info("[trace=%s] Starting doctor daily briefing agent & sheets sync", trace_id)
 
-    redis = ctx["redis"]
+    ctx["redis"]
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)
-    today = datetime.now(timezone.utc)
+    datetime.now(timezone.utc)
     month_start = datetime(yesterday.year, yesterday.month, 1, tzinfo=timezone.utc)
 
     if not sheets_client.configured:

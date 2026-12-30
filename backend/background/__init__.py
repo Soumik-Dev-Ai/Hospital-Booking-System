@@ -9,7 +9,6 @@ This BackgroundTasks path is the sole dispatch mechanism. The arq-based queue
 jobs in `pipeline/` (worker.py) remain as the documented optional upgrade path
 (durable retries, dead-letter, burst workers) for later deployment.
 """
-import asyncio
 
 from core.logging import get_logger
 
@@ -33,3 +32,9 @@ async def cancel_appointment_via_calendly_bg(appointment_id: str):
     """Direct-call wrapper for pipeline/enforcement_actions.cancel_appointment_via_calendly."""
     from pipeline.enforcement_actions import cancel_appointment_via_calendly
     await cancel_appointment_via_calendly(None, appointment_id)
+
+__all__ = [
+    "send_intake_request_email_bg",
+    "process_intake_reply_bg",
+    "cancel_appointment_via_calendly_bg",
+]

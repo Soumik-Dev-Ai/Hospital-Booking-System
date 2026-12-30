@@ -1,9 +1,6 @@
 """Alerting utilities — Discord and Slack webhook notifications."""
 
-import asyncio
-import json
 import logging
-from typing import Optional
 
 import httpx
 
