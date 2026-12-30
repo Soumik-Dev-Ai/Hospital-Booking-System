@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     nim_api_key: str = ""
     nim_model: str = ""
     gemini_api_key: Optional[str] = None
-    gemini_model: str = "gemini-1.5-flash"
+    gemini_model: str = ""
 
     discord_webhook_url: Optional[str] = None
     slack_webhook_url: Optional[str] = None

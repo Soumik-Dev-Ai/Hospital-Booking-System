@@ -39,10 +39,10 @@ jobs:
       GMAIL_REFRESH_TOKEN_ISSUED_AT: ${{ vars.GMAIL_REFRESH_TOKEN_ISSUED_AT }}
       GMAIL_OAUTH_REFRESH_TTL_DAYS: ${{ vars.GMAIL_OAUTH_REFRESH_TTL_DAYS || '7' }}
       APPROVED_SCHEDULE_SHEET: ${{ vars.APPROVED_SCHEDULE_SHEET || 'true' }}
-      APPROVED_INTAKE_PROVIDER: ${{ vars.APPROVED_INTAKE_PROVIDER || 'openrouter' }}
-      APPROVED_INTAKE_ENDPOINT: ${{ vars.APPROVED_INTAKE_ENDPOINT || 'https://openrouter.ai/api/v1' }}
-      APPROVED_INTAKE_MODEL: ${{ vars.APPROVED_INTAKE_MODEL || 'nvidia/nemotron-3.5-lightning:free' }}
-      OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'nvidia/nemotron-3.5-lightning:free' }}
+      APPROVED_INTAKE_PROVIDER: ${{ vars.APPROVED_INTAKE_PROVIDER || 'openrouter,nvidia_nim,groq,cerebras' }}
+      APPROVED_INTAKE_ENDPOINT: ${{ vars.APPROVED_INTAKE_ENDPOINT || 'https://openrouter.ai/api/v1,https://integrate.api.nvidia.com/v1,https://api.groq.com/openai/v1,https://api.cerebras.ai/v1' }}
+      APPROVED_INTAKE_MODEL: ${{ vars.APPROVED_INTAKE_MODEL || '' }}
+      OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

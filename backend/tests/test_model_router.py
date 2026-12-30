@@ -208,3 +208,38 @@ class TestDynamicRouting:
         simple_chain = get_route_for_complexity("simple")
         static_chain = _FALLBACK_CHAIN
         assert simple_chain[0][0] != static_chain[0][0]
+
+
+class TestDynamicModelDiscovery:
+    @pytest.mark.asyncio
+    async def test_discovers_models_dynamically_without_hardcoded_model(self, monkeypatch):
+        from core.config import settings
+        from services.ai_provider import AIProvider
+        from unittest.mock import MagicMock
+        monkeypatch.setattr(settings, "approved_intake_provider", "openrouter,nvidia_nim")
+        monkeypatch.setattr(settings, "approved_intake_endpoint", "https://openrouter.ai/api/v1,https://integrate.api.nvidia.com/v1")
+        monkeypatch.setattr(settings, "approved_intake_model", "")
+        prov = AIProvider("https://openrouter.ai/api/v1", "test-key", "", name="openrouter", supports_json_schema=True)
+        assert prov.configured
+
+        models_resp = MagicMock(status_code=200)
+        models_resp.json.return_value = {
+            "data": [
+                {"id": "text-embedding-3-small"},
+                {"id": "paid/model-x"},
+                {"id": "free/chat-model-a:free"},
+            ]
+        }
+        chat_fail = MagicMock(status_code=429)
+        chat_ok = MagicMock(status_code=200)
+        chat_ok.json.return_value = {"choices": [{"message": {"content": '{"ok": true}'}}]}
+        chat_ok.raise_for_status = lambda: None
+
+        with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=models_resp):
+            with patch("httpx.AsyncClient.post", new_callable=AsyncMock, side_effect=[chat_fail, chat_ok]) as mock_post:
+                content, used = await prov._chat_complete("hello")
+        assert content == '{"ok": true}'
+        assert used == "paid/model-x"
+        assert mock_post.call_count == 2
+        assert mock_post.call_args_list[0].kwargs["json"]["model"] == "free/chat-model-a:free"
+        assert mock_post.call_args_list[1].kwargs["json"]["model"] == "paid/model-x"

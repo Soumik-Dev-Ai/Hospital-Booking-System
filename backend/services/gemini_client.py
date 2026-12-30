@@ -32,22 +32,42 @@ INTAKE_SCHEMA_DESCRIPTION = """{
 }"""
 
 
+def _csv_set(value: str) -> set[str]:
+    return {item.strip().rstrip("/") for item in (value or "").split(",") if item.strip()}
+
+
 class GeminiClient:
     def __init__(self):
         self.model_name = settings.gemini_model
         self.endpoint = "https://generativelanguage.googleapis.com"
 
     def _approved(self):
-        return bool(settings.approved_intake_provider == "gemini" and settings.gemini_api_key
-                    and self.model_name and settings.approved_intake_model == self.model_name
-                    and settings.approved_intake_endpoint == self.endpoint)
+        providers = _csv_set(settings.approved_intake_provider)
+        endpoints = _csv_set(settings.approved_intake_endpoint)
+        models = _csv_set(settings.approved_intake_model)
+        if not ("gemini" in providers and settings.gemini_api_key and self.endpoint in endpoints):
+            return False
+        return not models or (self.model_name and self.model_name in models)
+
+    async def _pick_model(self, api) -> str:
+        if self.model_name and self.model_name.strip().lower() not in {"", "auto", "dynamic", "none"}:
+            return self.model_name.strip()
+        pager = await api.models.list()
+        async for m in pager:
+            actions = getattr(m, "supported_actions", None) or []
+            name = (getattr(m, "name", "") or "").removeprefix("models/")
+            if name and ("generateContent" in actions or not actions) and "embedding" not in name.lower():
+                return name
+        raise RuntimeError("No dynamically available Gemini model found")
 
     async def _generate(self, prompt, config=None):
         if not self._approved():
             raise RuntimeError("No approved Gemini intake destination")
         options = types.HttpOptions(base_url=self.endpoint, timeout=30000)
         async with genai.Client(api_key=settings.gemini_api_key, vertexai=False, http_options=options).aio as api:
-            return await api.models.generate_content(model=self.model_name, contents=prompt, config=config)
+            model = await self._pick_model(api)
+            self.last_model = model
+            return await api.models.generate_content(model=model, contents=prompt, config=config)
 
     async def parse_intake(self, raw_reply_text: str) -> IntakeSummary:
         prompt = (

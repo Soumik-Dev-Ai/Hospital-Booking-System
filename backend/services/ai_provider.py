@@ -48,6 +48,25 @@ INTAKE_SCHEMA_DESCRIPTION = """{
 _HTTP_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 
 
+def _csv_set(value: str) -> set[str]:
+    return {item.strip().rstrip("/") for item in (value or "").split(",") if item.strip()}
+
+
+def _is_auto_model(model: str) -> bool:
+    return (model or "").strip().lower() in {"", "auto", "dynamic", "none", "openrouter/auto"}
+
+
+def _is_chat_model(model_id: str) -> bool:
+    low = model_id.lower()
+    blocked = (
+        "embed", "whisper", "tts", "dall-e", "rerank", "moderation",
+        "guard", "shield", "asr", "translate", "ocr", "retriever",
+        "diffusion", "flux", "image", "audio", "speech", "realtime",
+        "gliner", "-pii", "starcoder",
+    )
+    return not any(tok in low for tok in blocked)
+
+
 class AIProvider:
     """Provider-agnostic OpenAI-compatible chat-completions client."""
 
@@ -64,6 +83,8 @@ class AIProvider:
         self.model = model
         self.name = name
         self.supports_json_schema = supports_json_schema
+        self._cached_models: list[str] = []
+        self._cache_expires_at: float = 0.0
 
     @property
     def configured(self) -> bool:
@@ -72,15 +93,22 @@ class AIProvider:
             return bool(override)
         return bool(self.api_key and self._approved())
 
-    def _approved(self):
-        return (self.name == settings.approved_intake_provider
-                and self.base_url.startswith("https://")
-                and self.base_url == settings.approved_intake_endpoint.rstrip("/")
-                and self.model == settings.approved_intake_model
-                and self.model.strip().lower() not in {"", "auto", "dynamic", "none", "openrouter/auto"})
+    def _approved(self) -> bool:
+        providers = _csv_set(settings.approved_intake_provider)
+        endpoints = _csv_set(settings.approved_intake_endpoint)
+        models = _csv_set(settings.approved_intake_model)
+        if not (providers and endpoints and self.base_url.startswith("https://")):
+            return False
+        if self.name not in providers or self.base_url not in endpoints:
+            return False
+        if models and not _is_auto_model(self.model) and self.model not in models:
+            return False
+        if models and _is_auto_model(self.model) and any(_is_auto_model(m) for m in models):
+            return True
+        return not models or self.model in models
 
-    def _build_response_format(self) -> dict:
-        if self.supports_json_schema:
+    def _build_response_format(self, force_json_object: bool = False) -> dict:
+        if self.supports_json_schema and not force_json_object:
             return {
                 "type": "json_schema",
                 "json_schema": {
@@ -105,58 +133,51 @@ class AIProvider:
             return False
 
     async def _get_candidate_models(self) -> list[str]:
-        # If user explicitly configured a specific model that is not "auto", prioritize it
-        if self.model and self.model.strip().lower() not in ("auto", "dynamic", "none", ""):
-            return [self.model.strip()]
+        explicit = self.model.strip() if not _is_auto_model(self.model) else ""
+        if self._cached_models and time.monotonic() < self._cache_expires_at:
+            cached = list(self._cached_models)
+            return [explicit] + [m for m in cached if m != explicit] if explicit else cached
 
-        candidates = []
-        if self.name == "openrouter":
-            candidates.extend([
-                "nvidia/nemotron-3.5-lightning:free",
-                "recursive/flint-v1.0:free",
-                "xingchen-agi/xing4.0-29b-a4b:free",
-                "liquid/lfm-2.5-2.6b:free",
-                "google/gemma-4-31b-it:free",
-                "openrouter/auto",
-            ])
-        elif self.name == "nvidia_nim":
-            candidates.extend([
-                "meta/llama-3.2-3b-instruct",
-                "meta/llama-3.1-8b-instruct",
-                "ibm/granite-3.0-8b-instruct",
-                "mistralai/mistral-7b-instruct-v0.3",
-            ])
-        elif self.name == "groq":
-            candidates.extend(["llama-3.1-8b-instant", "llama-3.3-70b-versatile"])
-        elif self.name == "cerebras":
-            candidates.extend(["llama3.1-8b", "llama-3.3-70b"])
-
-        # Dynamically query available models from the provider API
+        candidates: list[str] = [explicit] if explicit else []
         try:
             url = f"{self.base_url}/models"
             headers = {"Authorization": f"Bearer {self.api_key}"}
-            async with httpx.AsyncClient(timeout=3.0) as client:
+            async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code == 200:
                     data = resp.json()
+                    raw_models = data.get("data", data if isinstance(data, list) else [])
                     fetched = [
-                        m.get("id") for m in data.get("data", [])
-                        if isinstance(m, dict) and m.get("id")
+                        m.get("id") for m in raw_models
+                        if isinstance(m, dict) and m.get("id") and _is_chat_model(m["id"])
                     ]
-                    # Put completely free models at the very front of the candidate queue
-                    free_fetched = [m for m in fetched if ":free" in m]
-                    for m in reversed(free_fetched):
+                    free_models = [m for m in fetched if ":free" in m.lower()]
+                    instruct_models = [
+                        m for m in fetched
+                        if m not in free_models and (
+                            any(k in m.lower() for k in ("instruct", "chat", "versatile", "instant"))
+                            or m.lower().endswith("-it")
+                            or "-it:" in m.lower()
+                        )
+                    ]
+                    other_models = [m for m in fetched if m not in free_models and m not in instruct_models]
+                    ordered = free_models + instruct_models + other_models
+                    self._cached_models = ordered[:20]
+                    self._cache_expires_at = time.monotonic() + 300.0
+                    for m in self._cached_models:
                         if m not in candidates:
-                            candidates.insert(0, m)
-        except Exception:
-            pass
+                            candidates.append(m)
+        except Exception as e:
+            logger.warning("ai_model_discovery_failed", provider=self.name, error=str(e))
 
-        return candidates or ["openrouter/auto"]
+        return candidates
 
     async def _chat_complete(self, raw_reply_text: str) -> str:
         if not self._approved():
             raise RuntimeError("External intake processing has not been approved")
-        candidates = [self.model]
+        candidates = await self._get_candidate_models()
+        if not candidates:
+            raise RuntimeError(f"No models available from provider {self.name}")
         last_exception = None
 
         url = f"{self.base_url}/chat/completions"
@@ -168,38 +189,43 @@ class AIProvider:
             headers["HTTP-Referer"] = settings.app_base_url or "https://clinic.local"
             headers["X-Title"] = "patient-intake"
 
-        for candidate in candidates:
-            body = {
-                "model": candidate,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": (
-                        f"Parse the following patient email reply into the structured intake "
-                        f"JSON schema. Output only the raw JSON object.\n\n"
-                        f"Schema:\n{INTAKE_SCHEMA_DESCRIPTION}\n\n"
-                        f"Patient email:\n{raw_reply_text}"
-                    )},
-                ],
-                "response_format": self._build_response_format(),
-                "temperature": 0.2,
-            }
-            try:
-                async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-                    resp = await client.post(url, headers=headers, json=body)
-                    if resp.status_code in (402, 404, 429, 503):
-                        logger.warning(
-                            "ai_candidate_model_retry",
-                            provider=self.name,
-                            model=candidate,
-                            status=resp.status_code,
-                        )
-                        continue
-                    resp.raise_for_status()
-                    data = resp.json()
-                    return data["choices"][0]["message"]["content"], candidate
-            except Exception as e:
-                last_exception = e
-                continue
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": (
+                f"Parse the following patient email reply into the structured intake "
+                f"JSON schema. Output only the raw JSON object.\n\n"
+                f"Schema:\n{INTAKE_SCHEMA_DESCRIPTION}\n\n"
+                f"Patient email:\n{raw_reply_text}"
+            )},
+        ]
+
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            for candidate in candidates:
+                for force_json_obj in ((False, True) if self.supports_json_schema else (False,)):
+                    body = {
+                        "model": candidate,
+                        "messages": messages,
+                        "response_format": self._build_response_format(force_json_object=force_json_obj),
+                        "temperature": 0.2,
+                    }
+                    try:
+                        resp = await client.post(url, headers=headers, json=body)
+                        if resp.status_code in (400, 422) and not force_json_obj and self.supports_json_schema:
+                            continue
+                        if resp.status_code in (400, 402, 404, 422, 429, 502, 503):
+                            logger.warning(
+                                "ai_candidate_model_retry",
+                                provider=self.name,
+                                model=candidate,
+                                status=resp.status_code,
+                            )
+                            break
+                        resp.raise_for_status()
+                        data = resp.json()
+                        return data["choices"][0]["message"]["content"], candidate
+                    except Exception as e:
+                        last_exception = e
+                        break
 
         if last_exception:
             raise last_exception
@@ -307,10 +333,16 @@ async def parse_intake_with_fallback(raw_reply_text: str):
         str_chain = get_route_for_complexity(complexity)
         # get_route_for_complexity returns string tuples — map to provider objects.
         resolved = []
+        seen = set()
         for name, attempts in str_chain:
             prov = _PROVIDER_BY_NAME.get(name)
             if prov:
                 resolved.append((prov, attempts))
+                seen.add(name)
+        for prov, _ in _FALLBACK_CHAIN:
+            if prov.name not in seen:
+                resolved.append((prov, 1))
+                seen.add(prov.name)
         if resolved:
             chain = resolved
             logger.info("ai_routing_decision", complexity=complexity,
@@ -338,6 +370,16 @@ async def parse_intake_with_fallback(raw_reply_text: str):
                                attempt=attempt, error=str(e))
                 if attempt < attempts:
                     await asyncio.sleep(2 ** attempt)
+    try:
+        from services.gemini_client import gemini_client
+        raw_gemini = gemini_client._get()
+        if raw_gemini._approved():
+            summary = await raw_gemini.parse_intake(raw_reply_text)
+            model_used = getattr(raw_gemini, "last_model", "") or raw_gemini.model_name or "dynamic"
+            return summary, "gemini", model_used
+    except Exception as e:
+        last_err = e
+        logger.warning("ai_provider_retry", provider="gemini", attempt=1, error=str(e))
     raise RuntimeError(f"All AI providers exhausted. last_error={last_err}") from last_err
 
 
