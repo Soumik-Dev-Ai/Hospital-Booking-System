@@ -1,0 +1,83 @@
+{
+  "scope": "Local synthetic verification only. No production or hospital connections.",
+  "base": "a5f7b297db299f0b9a473c32c773fbd786c4afcc",
+  "source": {
+    "files": 310,
+    "sha256": "0e4f30d46da42765622c91107d59b9572bedec43b4c363ee83ef8a158d74969e"
+  },
+  "environment": {
+    "os": "Windows",
+    "python": "3.12.0",
+    "node": "24.16.0",
+    "npm": "11.13.0",
+    "postgres": "18.6",
+    "playwright": "1.58.0",
+    "browser": "Edge",
+    "packages_checked": 120
+  },
+  "backend": {
+    "default": "361 passed, 2 skipped in 97.30s (0:01:37)",
+    "default_skips": [
+      "PostgreSQL connection recycling",
+      "PostgreSQL contention"
+    ],
+    "migrated_postgres_overlapping": "90 passed in 90.16s (0:01:30)",
+    "schema": "No new upgrade operations detected.",
+    "round_trip": "0006_staff_worklists -> 0004_phase1_scheduling -> 0006_staff_worklists",
+    "cold_connection_test": "1 passed in 5.18s"
+  },
+  "frontend": {
+    "typechecks": [
+      "[doctor] npm run typecheck:doctor exited with code 0",
+      "[patient] npm run typecheck:patient exited with code 0",
+      "[base] npm run typecheck:base exited with code 0",
+      "[admin] npm run typecheck:admin exited with code 0"
+    ],
+    "exports": [
+      "[move-out] patient/out -> ..\\dist\\patient (moved=3, skipped=0)",
+      "[move-out] doctor/out -> ..\\dist\\doctor (moved=3, skipped=0)",
+      "[move-out] admin/out -> ..\\dist\\admin (moved=13, skipped=0)",
+      "[move-out] Base Website/out -> ..\\dist (moved=41, skipped=0)"
+    ],
+    "node": [
+      "ℹ pass 5"
+    ],
+    "browser": [
+      "[E2E] Patient initial GET count 6",
+      "[E2E] Starting 4. Doctor Portal",
+      "[E2E] With 125 additional visits, initial GET count 6",
+      "[E2E] Starting 6. Admin Portal",
+      "[E2E] PASS keyboard paging, end of history and patient directory",
+      "[E2E] Starting Trigger daily cron",
+      "[E2E] Cron verified: 1 briefing(s), status=None",
+      "[E2E] PASS missing worker surfaced on health tab",
+      "[E2E] Admin System Health & Cron UI verified",
+      "ALL PLAYWRIGHT MULTI-PORTAL E2E & LOAD CHECKS PASSED SUCCESSFULLY!"
+    ],
+    "workflows": [
+      [
+        "PASS desk, waitlist, cross-tab logout, booking, scoped view, reload, mobile and live handoff"
+      ],
+      [
+        "PASS shadow, coverage, stop, takeover, reconciliation, review and return",
+        "PASS desk, waitlist, cross-tab logout, booking, scoped view, reload, mobile and live handoff"
+      ]
+    ],
+    "layout": [
+      "PASS 27 layouts, max decoded script bytes 626215"
+    ]
+  },
+  "recovery": [
+    "Restore through verified write readiness and confirmed visit (seconds) 3.17",
+    "PASS wrong-key rejection, restore, interrupted worker, replay and downtime reconciliation"
+  ],
+  "recorded_utc": "2026-12-27T06:53:36.085914+00:00",
+  "sha256": {
+    "accelerated-repeat.json": "3c468682d1d7169d437cb50615e5743c7d9caca1575434c215aff3136decb323",
+    "accelerated.json": "9cdad5713416fe3dc4df29b7c9e77e643e51aa1a26e749ec282d7ad012e7e87c",
+    "before.json": "f7c980643a40b1def3c7bb6f8d4d2622a79b0fbc60f70845c1c2d42b71f66e6e",
+    "layouts.json": "7add5da06ec4bdde38dbd577a2854653b5555c433bbf61d93997fdfc541c1abe",
+    "pool-comparison.json": "b1600242b6ab7a7cd6a4e9c88447a77c7059ab651ed40b6b033495220533bf21",
+    "staff.json": "525ad5a1b08ff7e820bd3aaab91a8ed4dd46333a904f51a719d9dd74957a266d"
+  }
+}

@@ -1,0 +1,914 @@
+{
+  "mode": "accelerated",
+  "profiles": {
+    "peak": {
+      "elapsed_seconds": 9.63,
+      "requests": 552,
+      "errors": {},
+      "unexpected_5xx_rate": 0.0,
+      "rss_change_mb": 3.12,
+      "timings_ms": {
+        "pool_checkout": {
+          "n": 552,
+          "p50": 10.67,
+          "p95": 19.03,
+          "p99": 27.57
+        },
+        "appointments": {
+          "n": 120,
+          "p50": 60.14,
+          "p95": 109.84,
+          "p99": 186.2
+        },
+        "staff_search": {
+          "n": 120,
+          "p50": 60.43,
+          "p95": 103.74,
+          "p99": 284.49
+        },
+        "history": {
+          "n": 120,
+          "p50": 77.38,
+          "p95": 131.8,
+          "p99": 321.82
+        },
+        "overview": {
+          "n": 120,
+          "p50": 95.53,
+          "p95": 165.81,
+          "p99": 351.61
+        },
+        "export": {
+          "n": 12,
+          "p50": 126.99,
+          "p95": 415.46,
+          "p99": 415.46
+        },
+        "booking_commit": {
+          "n": 60,
+          "p50": 100.05,
+          "p95": 182.46,
+          "p99": 516.38
+        },
+        "booking": {
+          "n": 60,
+          "p50": 107.77,
+          "p95": 199.92,
+          "p99": 542.43
+        },
+        "delivery_lag": {
+          "n": 60,
+          "p50": 57.51,
+          "p95": 150.42,
+          "p99": 447.21
+        }
+      },
+      "samples": [
+        {
+          "minute": 0,
+          "pending": 0,
+          "rss_mb": 109.76,
+          "cpu_percent": 68.4
+        },
+        {
+          "minute": 5,
+          "pending": 3,
+          "rss_mb": 110.96,
+          "cpu_percent": 77.1
+        },
+        {
+          "minute": 10,
+          "pending": 0,
+          "rss_mb": 111.82,
+          "cpu_percent": 69.8
+        },
+        {
+          "minute": 15,
+          "pending": 0,
+          "rss_mb": 112.22,
+          "cpu_percent": 86.4
+        },
+        {
+          "minute": 20,
+          "pending": 0,
+          "rss_mb": 112.44,
+          "cpu_percent": 74.7
+        },
+        {
+          "minute": 25,
+          "pending": 0,
+          "rss_mb": 112.59,
+          "cpu_percent": 91.8
+        },
+        {
+          "minute": 30,
+          "pending": 0,
+          "rss_mb": 112.64,
+          "cpu_percent": 82.6
+        },
+        {
+          "minute": 35,
+          "pending": 0,
+          "rss_mb": 112.75,
+          "cpu_percent": 89.4
+        },
+        {
+          "minute": 40,
+          "pending": 0,
+          "rss_mb": 112.79,
+          "cpu_percent": 96.8
+        },
+        {
+          "minute": 45,
+          "pending": 0,
+          "rss_mb": 112.88,
+          "cpu_percent": 86.4
+        },
+        {
+          "minute": 50,
+          "pending": 0,
+          "rss_mb": 112.88,
+          "cpu_percent": 84.3
+        },
+        {
+          "minute": 55,
+          "pending": 0,
+          "rss_mb": 112.88,
+          "cpu_percent": 91.3
+        },
+        {
+          "minute": 59,
+          "pending": 0,
+          "rss_mb": 112.88,
+          "cpu_percent": 96.6
+        }
+      ]
+    },
+    "double": {
+      "elapsed_seconds": 3.93,
+      "requests": 273,
+      "errors": {},
+      "unexpected_5xx_rate": 0.0,
+      "rss_change_mb": 0.23,
+      "timings_ms": {
+        "pool_checkout": {
+          "n": 273,
+          "p50": 28.07,
+          "p95": 172.82,
+          "p99": 222.7
+        },
+        "staff_search": {
+          "n": 60,
+          "p50": 87.47,
+          "p95": 177.02,
+          "p99": 269.95
+        },
+        "appointments": {
+          "n": 60,
+          "p50": 85.58,
+          "p95": 185.58,
+          "p99": 269.11
+        },
+        "history": {
+          "n": 60,
+          "p50": 114.32,
+          "p95": 244.23,
+          "p99": 293.34
+        },
+        "overview": {
+          "n": 60,
+          "p50": 140.5,
+          "p95": 253.35,
+          "p99": 310.45
+        },
+        "export": {
+          "n": 3,
+          "p50": 148.14,
+          "p95": 204.97,
+          "p99": 204.97
+        },
+        "booking_commit": {
+          "n": 30,
+          "p50": 176.39,
+          "p95": 321.59,
+          "p99": 349.18
+        },
+        "booking": {
+          "n": 30,
+          "p50": 188.06,
+          "p95": 342.85,
+          "p99": 360.95
+        },
+        "delivery_lag": {
+          "n": 30,
+          "p50": 62.25,
+          "p95": 657.61,
+          "p99": 665.53
+        }
+      },
+      "samples": [
+        {
+          "minute": 0,
+          "pending": 0,
+          "rss_mb": 113.18,
+          "cpu_percent": 92.4
+        },
+        {
+          "minute": 5,
+          "pending": 6,
+          "rss_mb": 113.22,
+          "cpu_percent": 93.5
+        },
+        {
+          "minute": 10,
+          "pending": 0,
+          "rss_mb": 113.37,
+          "cpu_percent": 85.0
+        },
+        {
+          "minute": 14,
+          "pending": 0,
+          "rss_mb": 113.41,
+          "cpu_percent": 95.7
+        }
+      ]
+    },
+    "shift": {
+      "elapsed_seconds": 35.92,
+      "requests": 2256,
+      "errors": {},
+      "unexpected_5xx_rate": 0.0,
+      "rss_change_mb": 0.42,
+      "timings_ms": {
+        "pool_checkout": {
+          "n": 2256,
+          "p50": 5.78,
+          "p95": 9.66,
+          "p99": 12.95
+        },
+        "appointments": {
+          "n": 480,
+          "p50": 32.78,
+          "p95": 48.99,
+          "p99": 94.6
+        },
+        "staff_search": {
+          "n": 480,
+          "p50": 29.47,
+          "p95": 46.1,
+          "p99": 117.93
+        },
+        "history": {
+          "n": 480,
+          "p50": 37.09,
+          "p95": 57.18,
+          "p99": 124.15
+        },
+        "overview": {
+          "n": 480,
+          "p50": 45.77,
+          "p95": 71.09,
+          "p99": 139.03
+        },
+        "export": {
+          "n": 96,
+          "p50": 64.7,
+          "p95": 96.47,
+          "p99": 111.13
+        },
+        "booking_commit": {
+          "n": 240,
+          "p50": 57.45,
+          "p95": 83.8,
+          "p99": 142.79
+        },
+        "booking": {
+          "n": 240,
+          "p50": 66.67,
+          "p95": 98.74,
+          "p99": 180.49
+        },
+        "delivery_lag": {
+          "n": 240,
+          "p50": 41.63,
+          "p95": 63.04,
+          "p99": 124.31
+        }
+      },
+      "samples": [
+        {
+          "minute": 0,
+          "pending": 0,
+          "rss_mb": 113.41,
+          "cpu_percent": 99.7
+        },
+        {
+          "minute": 5,
+          "pending": 2,
+          "rss_mb": 113.41,
+          "cpu_percent": 84.2
+        },
+        {
+          "minute": 10,
+          "pending": 0,
+          "rss_mb": 113.41,
+          "cpu_percent": 95.3
+        },
+        {
+          "minute": 15,
+          "pending": 0,
+          "rss_mb": 113.57,
+          "cpu_percent": 99.7
+        },
+        {
+          "minute": 20,
+          "pending": 0,
+          "rss_mb": 113.57,
+          "cpu_percent": 84.7
+        },
+        {
+          "minute": 25,
+          "pending": 0,
+          "rss_mb": 113.57,
+          "cpu_percent": 73.7
+        },
+        {
+          "minute": 30,
+          "pending": 0,
+          "rss_mb": 113.57,
+          "cpu_percent": 94.3
+        },
+        {
+          "minute": 35,
+          "pending": 0,
+          "rss_mb": 113.57,
+          "cpu_percent": 91.7
+        },
+        {
+          "minute": 40,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 90.8
+        },
+        {
+          "minute": 45,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 91.4
+        },
+        {
+          "minute": 50,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 90.8
+        },
+        {
+          "minute": 55,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 100.0
+        },
+        {
+          "minute": 60,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 99.8
+        },
+        {
+          "minute": 65,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 91.1
+        },
+        {
+          "minute": 70,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 92.8
+        },
+        {
+          "minute": 75,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 95.4
+        },
+        {
+          "minute": 80,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 90.4
+        },
+        {
+          "minute": 85,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 87.2
+        },
+        {
+          "minute": 90,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 96.3
+        },
+        {
+          "minute": 95,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 83.3
+        },
+        {
+          "minute": 100,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 92.4
+        },
+        {
+          "minute": 105,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 100.1
+        },
+        {
+          "minute": 110,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 100.0
+        },
+        {
+          "minute": 115,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 80.6
+        },
+        {
+          "minute": 120,
+          "pending": 0,
+          "rss_mb": 113.62,
+          "cpu_percent": 83.3
+        },
+        {
+          "minute": 125,
+          "pending": 0,
+          "rss_mb": 113.64,
+          "cpu_percent": 93.8
+        },
+        {
+          "minute": 130,
+          "pending": 0,
+          "rss_mb": 113.64,
+          "cpu_percent": 84.7
+        },
+        {
+          "minute": 135,
+          "pending": 0,
+          "rss_mb": 113.66,
+          "cpu_percent": 81.2
+        },
+        {
+          "minute": 140,
+          "pending": 0,
+          "rss_mb": 113.66,
+          "cpu_percent": 84.8
+        },
+        {
+          "minute": 145,
+          "pending": 0,
+          "rss_mb": 113.66,
+          "cpu_percent": 92.4
+        },
+        {
+          "minute": 150,
+          "pending": 0,
+          "rss_mb": 113.66,
+          "cpu_percent": 95.3
+        },
+        {
+          "minute": 155,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 91.7
+        },
+        {
+          "minute": 160,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 100.0
+        },
+        {
+          "minute": 165,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 91.4
+        },
+        {
+          "minute": 170,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 81.8
+        },
+        {
+          "minute": 175,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 91.9
+        },
+        {
+          "minute": 180,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 91.7
+        },
+        {
+          "minute": 185,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 90.8
+        },
+        {
+          "minute": 190,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 86.8
+        },
+        {
+          "minute": 195,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 95.8
+        },
+        {
+          "minute": 200,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 72.7
+        },
+        {
+          "minute": 205,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 89.2
+        },
+        {
+          "minute": 210,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 85.4
+        },
+        {
+          "minute": 215,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 78.9
+        },
+        {
+          "minute": 220,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 94.2
+        },
+        {
+          "minute": 225,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 100.2
+        },
+        {
+          "minute": 230,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 93.8
+        },
+        {
+          "minute": 235,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 100.1
+        },
+        {
+          "minute": 240,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 83.1
+        },
+        {
+          "minute": 245,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 85.7
+        },
+        {
+          "minute": 250,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 89.0
+        },
+        {
+          "minute": 255,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 80.1
+        },
+        {
+          "minute": 260,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 93.8
+        },
+        {
+          "minute": 265,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 81.8
+        },
+        {
+          "minute": 270,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 91.1
+        },
+        {
+          "minute": 275,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 92.1
+        },
+        {
+          "minute": 280,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 83.9
+        },
+        {
+          "minute": 285,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 85.2
+        },
+        {
+          "minute": 290,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 84.1
+        },
+        {
+          "minute": 295,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 83.8
+        },
+        {
+          "minute": 300,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 88.7
+        },
+        {
+          "minute": 305,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 96.2
+        },
+        {
+          "minute": 310,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 86.8
+        },
+        {
+          "minute": 315,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 94.5
+        },
+        {
+          "minute": 320,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 94.7
+        },
+        {
+          "minute": 325,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 91.0
+        },
+        {
+          "minute": 330,
+          "pending": 0,
+          "rss_mb": 113.67,
+          "cpu_percent": 95.8
+        },
+        {
+          "minute": 335,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 92.1
+        },
+        {
+          "minute": 340,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 96.2
+        },
+        {
+          "minute": 345,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 91.0
+        },
+        {
+          "minute": 350,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 87.5
+        },
+        {
+          "minute": 355,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 95.7
+        },
+        {
+          "minute": 360,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 104.8
+        },
+        {
+          "minute": 365,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 88.1
+        },
+        {
+          "minute": 370,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 90.8
+        },
+        {
+          "minute": 375,
+          "pending": 0,
+          "rss_mb": 113.68,
+          "cpu_percent": 90.5
+        },
+        {
+          "minute": 380,
+          "pending": 0,
+          "rss_mb": 113.69,
+          "cpu_percent": 100.0
+        },
+        {
+          "minute": 385,
+          "pending": 0,
+          "rss_mb": 113.69,
+          "cpu_percent": 95.4
+        },
+        {
+          "minute": 390,
+          "pending": 0,
+          "rss_mb": 113.77,
+          "cpu_percent": 90.8
+        },
+        {
+          "minute": 395,
+          "pending": 0,
+          "rss_mb": 113.77,
+          "cpu_percent": 83.9
+        },
+        {
+          "minute": 400,
+          "pending": 0,
+          "rss_mb": 113.77,
+          "cpu_percent": 90.5
+        },
+        {
+          "minute": 405,
+          "pending": 0,
+          "rss_mb": 113.77,
+          "cpu_percent": 97.1
+        },
+        {
+          "minute": 410,
+          "pending": 0,
+          "rss_mb": 113.77,
+          "cpu_percent": 89.4
+        },
+        {
+          "minute": 415,
+          "pending": 0,
+          "rss_mb": 113.77,
+          "cpu_percent": 94.5
+        },
+        {
+          "minute": 420,
+          "pending": 0,
+          "rss_mb": 113.78,
+          "cpu_percent": 95.4
+        },
+        {
+          "minute": 425,
+          "pending": 0,
+          "rss_mb": 113.78,
+          "cpu_percent": 99.9
+        },
+        {
+          "minute": 430,
+          "pending": 0,
+          "rss_mb": 113.79,
+          "cpu_percent": 100.1
+        },
+        {
+          "minute": 435,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 92.8
+        },
+        {
+          "minute": 440,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 100.1
+        },
+        {
+          "minute": 445,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 79.9
+        },
+        {
+          "minute": 450,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 85.8
+        },
+        {
+          "minute": 455,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 92.6
+        },
+        {
+          "minute": 460,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 64.9
+        },
+        {
+          "minute": 465,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 95.3
+        },
+        {
+          "minute": 470,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 76.8
+        },
+        {
+          "minute": 475,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 70.2
+        },
+        {
+          "minute": 479,
+          "pending": 0,
+          "rss_mb": 113.83,
+          "cpu_percent": 52.7
+        }
+      ]
+    }
+  },
+  "settings": {
+    "timed": false,
+    "stations": 8,
+    "patients": 500,
+    "history": 150,
+    "arrivals": 240,
+    "hours": 8
+  },
+  "collision": [
+    201,
+    409,
+    409,
+    409,
+    409,
+    409,
+    409,
+    409
+  ],
+  "integrity": {
+    "confirmed": 331,
+    "lost_or_extra": 0,
+    "duplicate_actions": 0,
+    "delivered": 331,
+    "occupied": 331,
+    "duplicate_active_slots": 0,
+    "closed_visit_count": 150,
+    "worklist_unique": 481,
+    "worklist_rows": 481,
+    "delivery_mismatch": 0
+  }
+}

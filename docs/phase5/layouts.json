@@ -1,0 +1,272 @@
+[
+  {
+    "width": 320,
+    "path": "/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 604197,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/home",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 617853,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/services",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 606220,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/physicians",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 615841,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/patient/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 403460,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/doctor/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 415320,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/admin/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 514170,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/privacy",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 626215,
+    "errors": 0
+  },
+  {
+    "width": 320,
+    "path": "/terms",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 626215,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 604197,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/home",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 617853,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/services",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 606220,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/physicians",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 615841,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/patient/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 403460,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/doctor/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 415320,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/admin/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 514170,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/privacy",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 626215,
+    "errors": 0
+  },
+  {
+    "width": 390,
+    "path": "/terms",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 626215,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 604197,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/home",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 617853,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/services",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 606220,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/physicians",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 615841,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/patient/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 403460,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/doctor/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 415320,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/admin/",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 514170,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/privacy",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 626215,
+    "errors": 0
+  },
+  {
+    "width": 1280,
+    "path": "/terms",
+    "status": 200,
+    "main": 1,
+    "overflow": 0,
+    "buttonsWithoutName": 0,
+    "bytes": 626215,
+    "errors": 0
+  }
+]

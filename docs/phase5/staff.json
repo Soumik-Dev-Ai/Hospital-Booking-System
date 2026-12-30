@@ -1,0 +1,84 @@
+{
+  "web_preflight_ms": 1278.07,
+  "warm_connections": 10,
+  "rows_per_list": 10000,
+  "requests": 844,
+  "errors": 0,
+  "max_page_size": 50,
+  "worker_drain_heartbeat": true,
+  "unique_rows": {
+    "directory": 10000,
+    "services": 10000,
+    "visits": 10000
+  },
+  "first_page_plans": {
+    "appointments": {
+      "node": "Incremental Sort",
+      "index": null,
+      "rows": 50.0,
+      "elapsed_ms": 0.125
+    },
+    "patients": {
+      "node": "Index Only Scan",
+      "index": "ix_patients_created_at_id",
+      "rows": 50.0,
+      "elapsed_ms": 0.377
+    },
+    "service_records": {
+      "node": "Index Only Scan",
+      "index": "ix_service_records_booking_date_id",
+      "rows": 50.0,
+      "elapsed_ms": 0.281
+    }
+  },
+  "timings_ms": {
+    "shared_network": {
+      "n": 216,
+      "p50": 29.14,
+      "p95": 74.53,
+      "p99": 82.36
+    },
+    "admin_8": {
+      "n": 8,
+      "p50": 169.92,
+      "p95": 174.67,
+      "p99": 174.67
+    },
+    "admin_16": {
+      "n": 16,
+      "p50": 205.83,
+      "p95": 242.3,
+      "p99": 242.3
+    },
+    "directory": {
+      "n": 200,
+      "p50": 12.72,
+      "p95": 19.32,
+      "p99": 21.94
+    },
+    "services": {
+      "n": 200,
+      "p50": 24.11,
+      "p95": 34.52,
+      "p99": 37.18
+    },
+    "visits": {
+      "n": 200,
+      "p50": 33.27,
+      "p95": 42.01,
+      "p99": 47.0
+    },
+    "doctor": {
+      "n": 3,
+      "p50": 50.26,
+      "p95": 73.29,
+      "p99": 73.29
+    },
+    "empty_service": {
+      "n": 1,
+      "p50": 19.07,
+      "p95": 19.07,
+      "p99": 19.07
+    }
+  }
+}

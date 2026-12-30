@@ -268,3 +268,21 @@ See the recorded QA and readiness artifacts in the repository:
 - **[System Architecture Guide](./SYSTEM_ARCHITECTURE_GUIDE.md)** — Full topology, ER diagrams, security controls, and architectural decisions.
 - **[Backend Guide](./backend/README.md)** — Detailed FastAPI, `arq`, ngrok webhook setup, and systemd deployment instructions.
 - **[Product Requirements](./docs/PRD.md)** & **[Tech Stack](./docs/Tech_Stack.md)** — Functional specs and design constraints.
+
+## Offline outpatient qualification
+
+See [Phase 2 setup, role exercises and verification](docs/Phase_2_Outpatient.md). From the backend directory, run `python -m outpatient` for the disposable synthetic desk. It does not require hospital credentials or change the live portals.
+
+## Phase 3 performance and recovery
+
+See the [synthetic results and recovery runbook](docs/Phase_3_Performance.md) for load profiles, test commands, readiness, worker supervision and rollback. Hospital connectivity and rollout remain disabled during qualification.
+
+## Phase 4 controlled rollout rehearsal
+
+Run `python -m outpatient --rollout` from the backend directory for the [offline shadow scheduling and fallback exercise](docs/Phase_4_Controlled_Rollout.md). One synthetic service is available. Hospital connections, independent booking and expansion remain disabled.
+
+## Phase 5 production hardening
+
+See the [verification runbook](docs/Phase_5_Verification.md) for bounded worklists, locked dependencies, schema checks, supervisor setup and isolated synthetic tests. Production activation and hospital connectivity remain outside the test scope.
+
+The [Aurelis SDE interview guide](docs/Aurelis_SDE_Interview_Guide.md) explains the architecture, worklist latency measurements and booking concurrency tests, with links to the code and saved results.
