@@ -1,12 +1,10 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useMemo, useState } from "react";
 import type { ComplianceItem, MockData, Patient } from "@/lib/mock";
 import {
   APPT_STATUS_META,
-  STATUS_META,
-  nextStatusFor,
   itemsForPatient,
   summarizeItems,
 } from "@/lib/mock";
@@ -32,13 +30,13 @@ import {
 export function PatientTracking({
   data,
   items,
-  setItems,
-  notify,
+  directory,
+  showVisits,
 }: {
   data: MockData;
   items: ComplianceItem[];
-  setItems: Dispatch<SetStateAction<ComplianceItem[]>>;
-  notify: (message: string) => void;
+  directory: boolean;
+  showVisits: (id: string) => void;
 }) {
   const [openStat, setOpenStat] = useState<StatKey | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -77,14 +75,6 @@ export function PatientTracking({
     return map;
   }, [data.appointments]);
 
-  function advanceItem(id: string) {
-    const target = items.find((i) => i.id === id);
-    if (!target) return;
-    const next = nextStatusFor(target);
-    setItems((prev) => prev.map((i) => (i.id === id ? { ...i, status: next } : i)));
-    notify(`"${target.label}" → ${STATUS_META[next].label}`);
-  }
-
   const statCards: Array<{
     key: StatKey | "registered";
     label: string;
@@ -96,8 +86,8 @@ export function PatientTracking({
   }> = [
     {
       key: "registered",
-      label: "Registered Patients",
-      caption: "Active members across all programs",
+      label: "Patients on page",
+      caption: "Current worklist page",
       value: stats.registered,
       clickable: false,
       tint: "green",
@@ -106,7 +96,7 @@ export function PatientTracking({
     {
       key: "not-sent",
       label: STAT_LOOKUP["not-sent"].label,
-      caption: "Checklists & prescriptions awaiting the physician",
+      caption: "Visits without an assigned checklist",
       value: stats["not-sent"],
       clickable: true,
       tint: "amber",
@@ -215,7 +205,7 @@ export function PatientTracking({
           <div>
             <Kicker>Patient master list</Kicker>
             <h3 className="mt-1 font-display text-xl font-semibold text-forest-900">
-              Registered patients
+              {directory ? "Patient directory · select a patient for history" : "Patients on this page"}
             </h3>
           </div>
           <span className="rounded-full border border-forest-600/20 bg-forest-600/8 px-3 py-1.5 text-xs font-semibold text-forest-700">
@@ -231,7 +221,7 @@ export function PatientTracking({
                 patient={patient}
                 index={index}
                 expanded={expandedId === patient.id}
-                onToggle={() => setExpandedId((id) => (id === patient.id ? null : patient.id))}
+                onToggle={() => directory ? showVisits(patient.id) : setExpandedId((id) => (id === patient.id ? null : patient.id))}
                 data={data}
                 items={items}
                 appointments={appointmentsByPatient.get(patient.id) ?? []}
@@ -249,7 +239,6 @@ export function PatientTracking({
         statKey={openStat ?? "not-sent"}
         data={data}
         items={items}
-        onAdvance={advanceItem}
         onClose={() => setOpenStat(null)}
       />
     </div>

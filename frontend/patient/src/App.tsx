@@ -1,19 +1,21 @@
+import { lazy, Suspense } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Background from "./components/Background";
 import Header, { type NavView } from "./components/Header";
 import { SetPasswordBanner } from "./components/SetPasswordBanner";
 import { PatientFeatureDock } from "./components/PatientFeatureDock";
 import { PatientAuthGate } from "./components/PatientAuthGate";
-import AppointmentsHub, { type HubStats } from "./components/AppointmentsHub";
-import BookingFlow from "./components/BookingFlow";
-import RecordsView from "./components/RecordsView";
+import type { HubStats } from "./components/AppointmentsHub";
+const AppointmentsHub = lazy(() => import("./components/AppointmentsHub"));
+const BookingFlow = lazy(() => import("./components/BookingFlow"));
+const RecordsView = lazy(() => import("./components/RecordsView"));
 import { Icon } from "./components/Icons";
 import { TransitionDissolve } from "./components/TransitionDissolve";
 import { ApiError, getStoredSession, logoutSession, type StoredSession } from "./lib/api";
 import {
   cancelAppointment,
-  fetchPatientBundle,
+  fetchTasks, fetchPatientBundle, fetchHistory, fetchRecords,
   fetchPatientCatalog,
   rescheduleAppointment,
   submitChecklist as apiSubmitChecklist,
@@ -100,56 +102,147 @@ export default function App() {
     }
   }, []);
 
-  const loadPortal = useCallback(async (silent = false) => {
-    const activeSession = getStoredSession();
-    if (!activeSession || activeSession.user.role !== "patient") return;
+  const portal = useRef<AbortController | null>(null);
+  const older = useRef<AbortController | null>(null);
+  const initialized = useRef(false);
+  const [updated, setUpdated] = useState("");
+  const [nextHistory, setNextHistory] = useState(0);
+  const [rxCount, setRxCount] = useState(0);
+  const [submitted, setSubmitted] = useState<Checklist[]>([]);
+  const pinned = useRef<RecordsFocus>(null);
+  const taskRequest = useRef<AbortController | null>(null);
+  const [recordPage, setRecordPage] = useState(0);
+  const [recordVersion, reloadRecords] = useState(0);
+  const [moreRecords, setMoreRecords] = useState(false);
+  const [recordStatus, setRecordStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [recordsUpdated, setRecordsUpdated] = useState("");
 
+  const loadPortal = useCallback(async (silent = false) => {
+    if (getStoredSession()?.user.role !== "patient") return;
+    if (silent && !initialized.current) return;
+    portal.current?.abort();
+    taskRequest.current?.abort();
+    older.current?.abort();
+    const { signal } = portal.current = new AbortController();
     if (!silent) setLoading(true);
-    setLoadError(null);
     try {
-      const [bundle, catalog] = await Promise.all([fetchPatientBundle(), fetchPatientCatalog()]);
-      setProfile(bundle.profile);
+      const [bundle, catalog] = await Promise.all([
+        fetchPatientBundle(signal, silent), silent ? null : fetchPatientCatalog(signal),
+      ]);
+      if (signal.aborted) return;
+      if (bundle.profile) setProfile(bundle.profile);
       setAppointments(bundle.appointments);
+      setNextHistory(bundle.more ? 1 : 0);
       setChecklists(bundle.checklists);
-      setPrescriptions(bundle.prescriptions);
-      setServiceRecords(bundle.serviceRecords);
-      setDoctors(catalog.doctors);
-      setClinicalServices(catalog.clinicalServices);
+      setRxCount(bundle.prescriptionCount);
+      if (catalog) {
+        setDoctors(catalog.doctors);
+        setClinicalServices(catalog.clinicalServices);
+      }
+      initialized.current = true;
+      setUpdated(new Date().toLocaleString());
+      setLoadError(null);
     } catch (err) {
+      if (signal.aborted) return;
       if (err instanceof ApiError && err.status === 401) {
         setSession(null);
         setProfile(null);
-      } else if (!silent) {
+      } else {
         setLoadError(err instanceof Error ? err.message : "Unable to load your medical vault.");
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    if (session?.user.role === "patient") {
-      void loadPortal(false);
+  async function showOlderVisits() {
+    older.current?.abort();
+    const { signal } = older.current = new AbortController();
+    try {
+      const page = await fetchHistory(nextHistory, signal);
+      if (signal.aborted) return;
+      setAppointments(prev => [...prev, ...page.items.filter(row => !prev.some(a => a.id === row.id))]);
+      setNextHistory(page.more ? nextHistory + 1 : 0);
+    } catch {
+      if (!signal.aborted) setLoadError("Older visits unavailable.");
     }
+  }
+
+  useEffect(() => {
+    if (session?.user.role === "patient") void loadPortal();
+    else {
+      setAppointments([]); setChecklists([]); setPrescriptions([]); setServiceRecords([]);
+      setUpdated(""); setRecordsUpdated(""); setLoadError(null); setRxCount(0);
+      setLiveEvents([]); setRecordsFocus(null);
+    }
+    return () => {
+      initialized.current = false;
+      portal.current?.abort();
+      taskRequest.current?.abort();
+      older.current?.abort();
+    };
   }, [session, loadPortal]);
 
-  const handleLiveEvent = useCallback(
-    (event: LiveEvent) => {
-      setLiveEvents((prev) => [event, ...prev].slice(0, 5));
-      void loadPortal(true);
-    },
-    [loadPortal]
-  );
+  useEffect(() => {
+    if (view !== "records" || !session || !updated) return;
+    const controller = new AbortController();
+    setRecordStatus("loading");
+    fetchRecords(recordPage, controller.signal, pinned.current).then(page => {
+      if (controller.signal.aborted) return;
+      setServiceRecords(prev => recordPage ? [...prev, ...page.serviceRecords] : page.serviceRecords);
+      setPrescriptions(prev => recordPage ? [...prev, ...page.prescriptions] : page.prescriptions);
+      setSubmitted(prev => recordPage ? [...prev, ...page.submitted] : page.submitted);
+      setMoreRecords(page.more);
+      setRecordStatus("ready");
+      setRecordsUpdated(new Date().toLocaleString());
+    }).catch(() => {
+      if (!controller.signal.aborted) setRecordStatus("failed");
+    });
+    return () => controller.abort();
+  }, [view, session, recordPage, recordVersion, !!updated]);
+
+  useEffect(() => {
+    if (view !== "records" || !session) {
+      pinned.current = null;
+      setSubmitted([]);
+      setRecordPage(0);
+      setRecordStatus("loading");
+    }
+  }, [view, session]);
+
+  const handleLiveEvent = useCallback((event: LiveEvent) => {
+    setLiveEvents(prev => [event, ...prev].slice(0, 5));
+    if (event.type.startsWith("checklist.") && initialized.current) {
+      taskRequest.current?.abort();
+      const { signal } = taskRequest.current = new AbortController();
+      if (event.type === "checklist.submitted") {
+        setRecordPage(0); reloadRecords(v => v + 1);
+      }
+      void fetchTasks(signal).then(tasks => {
+        if (!signal.aborted) setChecklists(tasks);
+      }).catch(() => {
+        if (!signal.aborted) setLoadError("Checklist unavailable.");
+      });
+      return;
+    }
+    void loadPortal(true);
+    if (event.type !== "appointment.created") {
+      setRecordPage(0);
+      reloadRecords(v => v + 1);
+    }
+  }, [loadPortal]);
 
   const { connected } = useLiveUpdates(session?.user.role === "patient", handleLiveEvent);
 
   const openPrescription = useCallback((rxId: string) => {
-    setRecordsFocus({ tab: "prescriptions", id: rxId });
+    pinned.current = { tab: "prescriptions", id: rxId };
+    setRecordsFocus(pinned.current);
     setView("records");
   }, []);
 
   const openRecord = useCallback((recId: string) => {
-    setRecordsFocus({ tab: "records", id: recId });
+    pinned.current = { tab: "records", id: recId };
+    setRecordsFocus(pinned.current);
     setView("records");
   }, []);
 
@@ -157,7 +250,7 @@ export default function App() {
 
   if (!session) {
     return (
-      <>
+      <main>
         <TransitionDissolve />
         <PatientAuthGate
           onAuthenticated={(next) => {
@@ -165,7 +258,7 @@ export default function App() {
             setProfile(defaultProfileFromSession(next));
           }}
         />
-      </>
+      </main>
     );
   }
 
@@ -215,14 +308,14 @@ export default function App() {
   const stats: HubStats = {
     next: upcoming[0],
     openChecklists: checklists.filter((c) => !c.submitted && c.items.some((i) => !i.done)).length,
-    prescriptions: prescriptions.length,
+    prescriptions: rxCount,
   };
 
   function handleBooked(apt: Appointment) {
-    setAppointments((prev) => [apt, ...prev]);
+    setAppointments((prev) => [apt, ...prev.filter((row) => row.id !== apt.id)]);
     setHighlightId(apt.id);
     setView("hub");
-    void loadPortal();
+    void loadPortal(true);
   }
 
   async function handleCancelAppointment(id: string) {
@@ -230,8 +323,8 @@ export default function App() {
     setAppointments((prev) => prev.map((a) => (a.id === id ? updated : a)));
   }
 
-  async function handleRescheduleAppointment(id: string, scheduledDate: string, timeSlot: string) {
-    const updated = await rescheduleAppointment(id, scheduledDate, timeSlot);
+  async function handleRescheduleAppointment(id: string, scheduledDate: string, timeSlot: string, slotId: string) {
+    const updated = await rescheduleAppointment(id, scheduledDate, timeSlot, slotId);
     setAppointments((prev) => prev.map((a) => (a.id === id ? updated : a)));
   }
 
@@ -271,7 +364,7 @@ export default function App() {
     await apiSubmitChecklist(
       checklistId,
       target.items.map((it) => ({
-        label: it.label,
+        id: it.id,
         value: it.value ?? "",
         done: Boolean(it.done),
       }))
@@ -290,6 +383,7 @@ export default function App() {
         onBook={() => setView("booking")}
         onLogout={() => {
           setSession(null);
+          setView("hub");
           setProfile(null);
         }}
       />
@@ -300,7 +394,7 @@ export default function App() {
 
         {loadError && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warn-border/40 bg-warn-bg px-5 py-3.5 text-sm text-warn-text">
-            <span>{loadError}</span>
+            <span role="alert">{loadError} {updated && `Last updated ${updated}`}</span>
             <button
               type="button"
               onClick={() => void loadPortal()}
@@ -311,7 +405,7 @@ export default function App() {
           </div>
         )}
 
-        {loading && appointments.length === 0 && !loadError ? (
+        {!updated && loadError ? null : !updated && loading ? (
           <div className="space-y-4 py-6">
             <div className="h-56 animate-pulse rounded-2xl bg-forest-900/10" />
             <div className="grid gap-4 md:grid-cols-2">
@@ -320,6 +414,7 @@ export default function App() {
             </div>
           </div>
         ) : (
+          <Suspense fallback={<p role="status">Loading workspace…</p>}>
           <AnimatePresence mode="wait">
             {view === "hub" && (
               <motion.div key="hub" {...pageMotion}>
@@ -335,6 +430,7 @@ export default function App() {
                   onCancelAppointment={handleCancelAppointment}
                   onRescheduleAppointment={handleRescheduleAppointment}
                 />
+                {nextHistory > 0 && <button className="min-h-12 px-4 underline" onClick={showOlderVisits}>Load older visits</button>}
               </motion.div>
             )}
 
@@ -353,20 +449,29 @@ export default function App() {
 
             {view === "records" && (
               <motion.div key="records" {...pageMotion}>
+                {recordStatus === "failed" ? (
+                  <div role="alert">Medical records unavailable. {recordsUpdated && `Last updated ${recordsUpdated}`}
+                    <button className="min-h-12 px-4 underline" onClick={() => reloadRecords(v => v + 1)}>Retry records</button>
+                  </div>
+                ) : recordStatus === "loading" && !recordPage ? <p role="status">Loading records…</p> : <>
                 <RecordsView
-                  checklists={checklists}
+                  checklists={[...checklists, ...submitted.filter(c => !checklists.some(active => active.id === c.id))]}
                   prescriptions={prescriptions}
                   records={serviceRecords}
                   onToggleItem={toggleChecklistItem}
                   onSubmitItem={submitChecklistItem}
-                  onSubmitChecklist={(cid) => void submitChecklist(cid)}
+                  onSubmitChecklist={submitChecklist}
                   focusTab={recordsFocus?.tab ?? null}
                   focusId={recordsFocus?.id ?? null}
                   onFocusConsumed={clearRecordsFocus}
                 />
+                {moreRecords && <button disabled={recordStatus === "loading"} className="min-h-12 px-4 underline"
+                  onClick={() => setRecordPage(p => p + 1)}>Load older records</button>}
+                </>}
               </motion.div>
             )}
           </AnimatePresence>
+          </Suspense>
         )}
       </main>
 

@@ -18,6 +18,8 @@ export interface Patient {
 export type AppointmentKind = "consult" | "service";
 
 export interface Appointment {
+  doctorId?: string;
+  serviceId?: string;
   id: string;
   kind: AppointmentKind;
   title: string;
@@ -38,6 +40,8 @@ export interface Appointment {
 }
 
 export interface Slot {
+  id?: string;
+  doctorId?: string;
   time: string;
   free: number;
 }
@@ -67,6 +71,8 @@ export interface ClinicalService {
 }
 
 export interface ChecklistItem {
+  id?: string;
+  required?: boolean;
   label: string;
   done: boolean;
   /** Saved answer, shown once the item is completed */
@@ -668,6 +674,11 @@ export const seedServiceRecords: ServiceRecord[] = [
 /* --------------------------- Date helpers -------------------------- */
 
 export const today = new Date();
+export let clinicZone = "";
+export function setClinicDay(day: string, timezone: string) {
+  today.setTime(new Date(day + "T12:00:00").getTime());
+  clinicZone = timezone;
+}
 
 export function dateFromOffset(offset: number): Date {
   const d = new Date(today);

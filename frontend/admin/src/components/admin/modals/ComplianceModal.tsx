@@ -6,14 +6,12 @@ import type { ComplianceItem, ItemStatus, MockData } from "@/lib/mock";
 import {
   KIND_META,
   STATUS_META,
-  actionLabelFor,
 } from "@/lib/mock";
 import { cn, formatDateTime, relativeDay } from "@/lib/utils";
 import { ModalShell } from "../ui/ModalShell";
 import { KindIcon, AlertIcon, CheckCircleIcon, CloseIcon } from "../ui/icons";
 import {
   Avatar,
-  GlassButton,
   IconChip,
   Kicker,
   StatusBadge,
@@ -28,7 +26,7 @@ export const STAT_LOOKUP: Record<
 > = {
   "not-sent": {
     label: "Not Sent By Doctor",
-    caption: "Checklists & prescriptions still waiting to be issued by the physician.",
+    caption: "Visits on this page without an assigned checklist.",
     status: "not-sent",
   },
   sent: {
@@ -48,14 +46,12 @@ export function ComplianceModal({
   statKey,
   data,
   items,
-  onAdvance,
   onClose,
 }: {
   open: boolean;
   statKey: StatKey;
   data: MockData;
   items: ComplianceItem[];
-  onAdvance: (id: string) => void;
   onClose: () => void;
 }) {
   const meta = STAT_LOOKUP[statKey];
@@ -200,9 +196,6 @@ export function ComplianceModal({
                       </p>
                     </div>
                   </div>
-                  <GlassButton size="sm" tone="primary" onClick={() => onAdvance(row.item.id)}>
-                    {actionLabelFor(row.item)}
-                  </GlassButton>
                 </div>
               </motion.div>
             ))
@@ -211,7 +204,7 @@ export function ComplianceModal({
 
         <div className="relative border-t border-white/60 px-7 py-3.5">
           <p className="text-[11px] text-ink-400">
-            Advancing an item updates the compliance queue and the overview statistics in real time.
+            This queue is read-only. Changes appear after the underlying checklist is updated.
           </p>
         </div>
       </div>

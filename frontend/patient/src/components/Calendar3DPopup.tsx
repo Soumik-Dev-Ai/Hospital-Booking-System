@@ -1,3 +1,4 @@
+import { today } from "../data/mock";
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../utils/cn";
@@ -23,7 +24,7 @@ export default function Calendar3DPopup({
   onClose,
 }: Calendar3DPopupProps) {
   const baseToday = useMemo(() => {
-    const d = new Date();
+    const d = new Date(today);
     d.setHours(0, 0, 0, 0);
     return d;
   }, []);

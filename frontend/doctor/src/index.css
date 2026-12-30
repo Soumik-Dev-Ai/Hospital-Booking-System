@@ -174,3 +174,13 @@ body {
     @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-full border border-white/12 bg-white/[0.04] px-5 py-3 text-sm font-medium text-alabaster/90 transition-all duration-300 hover:border-white/25 hover:bg-white/[0.09] active:scale-[0.97];
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  #app-loader { display: none !important; }
+}

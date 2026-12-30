@@ -1,3 +1,4 @@
+import { initialWindow, PAGE_SIZE, type StaffWindow } from "../../../clinic";
 import {
   createContext,
   useCallback,
@@ -53,6 +54,10 @@ interface WorkspaceValue {
   error: string | null;
   connected: boolean;
   refresh: () => Promise<void>;
+  filter: StaffWindow;
+  selectWindow: (value: StaffWindow) => void;
+  total: number;
+  today: string;
   patientById: (id: string) => Patient | undefined;
   pushToast: (t: Omit<Toast, "id">) => void;
   dismissToast: (id: number) => void;
@@ -111,26 +116,49 @@ export function WorkspaceProvider({
     setToasts((prev) => prev.filter((x) => x.id !== id));
   }, []);
 
+  const revision = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const [filter, selectWindow] = useState(initialWindow);
+  const [total,setTotal] = useState(0);
+  const [today,setToday] = useState("");
+  const lastSuccess = useRef("never");
   const refresh = useCallback(async () => {
     setError(null);
+    const current = ++revision.current;
+    request.current?.abort();
+    const { signal } = request.current = new AbortController();
     try {
-      const bundle = await fetchDoctorBundle();
+      const bundle = await fetchDoctorBundle(signal,filter);
+      if (current !== revision.current) return;
+      lastSuccess.current = new Date().toLocaleString();
+      if (filter.page>1 && bundle.total <= (filter.page-1)*PAGE_SIZE) {
+        selectWindow({...filter,page:Math.max(1,Math.ceil(bundle.total/PAGE_SIZE))});
+        return;
+      }
+      setToday(bundle.today);
+      setTotal(bundle.total);
       if (bundle.profile) setDoctor(bundle.profile);
       setAppointments(bundle.appointments);
       setPatients(bundle.patients);
     } catch (err) {
+      if (current !== revision.current) return;
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return;
       }
-      setError(err instanceof Error ? err.message : "Unable to load schedule.");
+      setError(`Schedule unavailable. Last updated ${lastSuccess.current}. ${err instanceof Error ? err.message : ""}`);
     } finally {
-      setLoading(false);
+      if (current === revision.current) setLoading(false);
     }
-  }, [onUnauthorized]);
+  }, [onUnauthorized,filter]);
 
   useEffect(() => {
+    setLoading(true);
+    setAppointments([]);
+    setPatients([]);
+    setTotal(0);
     void refresh();
+    return () => { revision.current++; request.current?.abort(); };
   }, [refresh]);
 
   const { connected } = useLiveUpdates(true, (event) => {
@@ -252,7 +280,7 @@ export function WorkspaceProvider({
     loading,
     error,
     connected,
-    refresh,
+    refresh, filter, selectWindow, total, today,
     patientById,
     pushToast,
     dismissToast,

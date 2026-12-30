@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { motion } from "framer-motion";
 import { API_BASE, setStoredSession, type StoredSession } from "@/lib/api";
 
 type StaffTokenOut = {
@@ -63,10 +62,7 @@ export function StaffAuthGate({
 
   return (
     <div className="relative flex min-h-screen items-center justify-center bg-alabaster-100 px-4 py-12 text-ink-900">
-      <motion.div
-        initial={{ opacity: 0, y: 18, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ type: "spring", stiffness: 220, damping: 24 }}
+      <div
         className="w-full max-w-md rounded-3xl border border-forest-900/12 bg-white/85 p-7 shadow-[0_32px_90px_-32px_rgba(17,40,30,0.28)] backdrop-blur-xl sm:p-9"
       >
         <div className="flex items-center justify-between gap-3">
@@ -142,7 +138,7 @@ export function StaffAuthGate({
             Continue with Google Workspace
           </a>
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

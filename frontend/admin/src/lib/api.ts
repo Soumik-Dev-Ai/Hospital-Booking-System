@@ -1,3 +1,4 @@
+import { readWithBackoff } from "../../../clinic";
 export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 const SESSION_KEY = "aurelis.session.v1";
@@ -89,10 +90,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, timeo
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(`${API_BASE}${path}`, {
+    const response = await readWithBackoff(`${API_BASE}${path}`, {
       ...options,
       headers,
-      signal: controller.signal,
+      signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
     });
     const raw = await response.text();
     let parsed: unknown = null;
@@ -107,6 +108,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, timeo
       throw new ApiError("Session expired. Please sign in again.", 401);
     }
 
+    if (response.status === 429) {
+      const wait = Number(response.headers.get("Retry-After"));
+      throw new ApiError(wait > 0 ? "Busy. Please retry in " + wait + " seconds." : "Busy. Please retry shortly.",429);
+    }
     if (!response.ok) {
       const msg =
         typeof parsed === "object" && parsed && "detail" in parsed

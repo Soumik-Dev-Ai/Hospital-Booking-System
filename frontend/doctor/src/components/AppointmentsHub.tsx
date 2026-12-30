@@ -21,7 +21,7 @@ import {
   fmtLong,
   fmtWeekdayShort,
   sortAppointments,
-  todayKey,
+  todayKey, clinicZone,
   yesterdayKey,
   type Appointment,
   type Patient,
@@ -140,7 +140,7 @@ export default function AppointmentsHub({
     return [...map.entries()];
   }, [filtered]);
 
-  const todayLabel = fmtLong(todayKey);
+  const todayLabel = fmtLong(todayKey) + " · " + clinicZone;
 
   return (
     <div className="space-y-7">
@@ -368,7 +368,7 @@ export default function AppointmentsHub({
 /* ------------------------------ pieces ------------------------------ */
 
 function dateKeyFromToday(offset: number) {
-  const d = new Date();
+  const d = new Date(todayKey + "T12:00:00");
   const pad = (n: number) => String(n).padStart(2, "0");
   d.setDate(d.getDate() + offset);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

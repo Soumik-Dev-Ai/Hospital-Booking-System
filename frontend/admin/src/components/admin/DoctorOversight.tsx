@@ -8,7 +8,6 @@ import { cn, formatDate } from "@/lib/utils";
 import { DoctorModal } from "./modals/DoctorModal";
 import {
   AlertIcon,
-  CalendarIcon,
   ChevronRightIcon,
   SearchIcon,
   StethoscopeIcon,
@@ -17,13 +16,14 @@ import { Avatar, Kicker } from "./ui/primitives";
 
 export function DoctorOversight({
   data,
-  items,
+  items, date,
 }: {
+  date: string;
   data: MockData;
   items: ComplianceItem[];
 }) {
   const [query, setQuery] = useState("");
-  const [date, setDate] = useState<string>(data.anchor);
+
   const [selectedDoctorId, setSelectedDoctorId] = useState<string | null>(null);
 
   const q = query.trim().toLowerCase();
@@ -92,29 +92,6 @@ export function DoctorOversight({
               className="w-full bg-transparent text-sm font-medium text-forest-900 outline-none placeholder:text-ink-400"
             />
           </label>
-
-          {/* Date filter */}
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-full border border-white/80 bg-white/60 px-4 py-2.5 text-sm font-semibold text-forest-800 backdrop-blur-xl transition-colors hover:bg-white/80">
-            <CalendarIcon className="h-4 w-4 text-forest-600" />
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => e.target.value && setDate(e.target.value)}
-              className="date-native w-[110px] bg-transparent outline-none"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => setDate(data.anchor)}
-            className={cn(
-              "rounded-full px-3.5 py-2 text-xs font-semibold transition-colors",
-              date === data.anchor
-                ? "bg-forest-800 text-alabaster-50 shadow-md shadow-forest-900/20"
-                : "bg-white/60 text-forest-700 hover:bg-white/90"
-            )}
-          >
-            Today
-          </button>
 
           <span className="ml-auto rounded-full border border-forest-600/20 bg-forest-600/8 px-3.5 py-2 text-xs font-semibold text-forest-700">
             {total} appointment{total === 1 ? "" : "s"} · {formatDate(date)}

@@ -10,17 +10,13 @@ import {
   type Patient,
   type Slot,
 } from "../data/mock";
-import { bookAppointment, fetchDoctorFreeSlots, isoDateFromOffset } from "../lib/backend";
+import { bookAppointment, fetchFreeSlots, isoDateFromOffset } from "../lib/backend";
 import Calendar3DPopup from "./Calendar3DPopup";
 import { FilledStar, Icon } from "./Icons";
 import { DrawCheck, Eyebrow, Medallion, Monogram, TiltCard } from "./ui";
 
-const DEFAULT_SERVICE_SLOTS: Slot[] = [
-  { time: "09:00", free: 1 },
-  { time: "11:00", free: 1 },
-  { time: "14:00", free: 1 },
-  { time: "16:00", free: 1 },
-];
+import { clinicZone } from "../data/mock";
+import { ApiError } from "../lib/api";
 
 interface Props {
   doctors: Doctor[];
@@ -32,7 +28,7 @@ interface Props {
 }
 
 type Kind = "doctor" | "service" | null;
-type Pending = { optionId: string; time: string } | null;
+type Pending = { optionId: string; time: string; slot: Slot; requestId: string; date: string } | null;
 
 export default function BookingFlow({
   doctors,
@@ -64,8 +60,8 @@ export default function BookingFlow({
     dateOverrides[option.id] ?? option.dayOffset ?? 1;
 
   useEffect(() => {
-    if (kind !== "doctor" || !openId) return;
-    const doc = doctors.find((d) => d.id === openId);
+    if (!kind || !openId) return;
+    const doc = (kind === "doctor" ? doctors : services).find((d) => d.id === openId);
     if (!doc) return;
     const offset = dateOverrides[doc.id] ?? doc.dayOffset ?? 1;
     const iso = isoDateFromOffset(offset);
@@ -74,13 +70,13 @@ export default function BookingFlow({
 
     let active = true;
     setLoadingSlotsKey(cacheKey);
-    fetchDoctorFreeSlots(doc.id, iso)
+    fetchFreeSlots(doc.id, iso, kind === "service")
       .then((slots) => {
         if (!active) return;
         setSlotCache((prev) => ({ ...prev, [cacheKey]: slots }));
       })
       .catch(() => {
-        if (active) setSlotCache((prev) => ({ ...prev, [cacheKey]: [] }));
+        if (active) setBookingError("Availability unavailable. Reopen the schedule to retry.");
       })
       .finally(() => {
         if (active) setLoadingSlotsKey((k) => (k === cacheKey ? null : k));
@@ -88,17 +84,16 @@ export default function BookingFlow({
     return () => {
       active = false;
     };
-  }, [kind, openId, doctors, dateOverrides, slotCache]);
+  }, [kind, openId, doctors, services, dateOverrides, slotCache]);
 
   const slotsFor = (option: Doctor | ClinicalService): Slot[] => {
-    if (kind === "service") return DEFAULT_SERVICE_SLOTS;
     const iso = isoDateFromOffset(offsetFor(option));
     return slotCache[`${option.id}:${iso}`] ?? [];
   };
 
-  function selectSlot(optionId: string, time: string) {
+  function selectSlot(optionId: string, slot: Slot, date: string) {
     setBookingError(null);
-    setPending({ optionId, time });
+    setPending({ optionId, time: slot.time, slot, date, requestId: crypto.randomUUID() });
   }
 
   async function confirm() {
@@ -106,11 +101,13 @@ export default function BookingFlow({
     setSubmitting(true);
     setBookingError(null);
     const isDoctor = kind === "doctor";
-    const offset = offsetFor(pendingOption);
     try {
       const apt = await bookAppointment({
-        ...(isDoctor ? { doctor_id: pendingOption.id } : { clinical_service_id: pendingOption.id }),
-        scheduled_date: isoDateFromOffset(offset),
+        doctor_id: pending.slot.doctorId,
+        slot_id: pending.slot.id,
+        request_id: pending.requestId,
+        ...(!isDoctor && { clinical_service_id: pendingOption.id }),
+        scheduled_date: pending.date,
         time_slot: pending.time,
         service_type: isDoctor ? "consult" : "service",
         duration: pendingOption.duration,
@@ -119,6 +116,10 @@ export default function BookingFlow({
       setPending(null);
       setSlotCache({});
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setPending(null);
+        setSlotCache({});
+      }
       setBookingError(err instanceof Error ? err.message : "Could not complete booking. Please pick another slot.");
     } finally {
       setSubmitting(false);
@@ -127,6 +128,7 @@ export default function BookingFlow({
 
   return (
     <div className="pb-28">
+      {!pending && bookingError && <p role="alert" className="mb-4 text-red-800">{bookingError}</p>}
       {/* Heading */}
       <motion.header
         initial={{ opacity: 0, y: 24 }}
@@ -334,7 +336,7 @@ export default function BookingFlow({
                                   <span className="text-[10.5px] font-medium text-forest-400">
                                     {dateOverrides[option.id] !== undefined
                                       ? "Times refresh for the chosen date"
-                                      : "Times shown in local time"}
+                                      : `Times in ${clinicZone}`}
                                   </span>
                                 </div>
                                 <div className="mt-3.5 grid grid-cols-3 gap-2">
@@ -347,13 +349,13 @@ export default function BookingFlow({
                                   ) : (
                                     slotsFor(option).map((slot) => {
                                     const selected =
-                                      pending?.optionId === option.id && pending.time === slot.time;
+                                      pending?.optionId === option.id && pending.slot.id === slot.id;
                                     const full = slot.free === 0;
                                     return (
                                       <button
-                                        key={slot.time}
+                                        key={slot.id}
                                         disabled={full}
-                                        onClick={() => selectSlot(option.id, slot.time)}
+                                        onClick={() => selectSlot(option.id, slot, isoDateFromOffset(offsetFor(option)))}
                                         className={cn(
                                           "group/slot relative rounded-xl border px-2 py-2.5 text-center transition-all duration-300",
                                           full &&
@@ -371,6 +373,7 @@ export default function BookingFlow({
                                           )}
                                         >
                                           {slot.time}
+                                      {kind === "service" && <small className="block">{doctors.find(d => d.id === slot.doctorId)?.name}</small>}
                                         </span>
                                         <span
                                           className={cn(
@@ -549,6 +552,7 @@ export default function BookingFlow({
         }
         onSelect={(offset) => {
           if (calendarFor) {
+            setPending(null);
             setDateOverrides((m) => ({ ...m, [calendarFor]: offset }));
             setOpenId(calendarFor);
           }

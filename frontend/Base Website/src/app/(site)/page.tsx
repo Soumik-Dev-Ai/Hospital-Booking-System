@@ -15,22 +15,14 @@ export default function GatewayPage() {
 
   useEffect(() => {
     setScene(GATEWAY_SCENE);
-    router.prefetch("/home");
-    const t = window.setTimeout(() => setReady(true), 120);
-    return () => window.clearTimeout(t);
+    setReady(true);
   }, [router]);
 
-  /**
-   * Seamless handover: the gateway panel performs a 3D fly-out while the
-   * persistent liquid-glass canvas morphs down to site intensity; the
-   * router push fires mid-flight so the Home hero fades in on top of the
-   * same scenery – no blank frame, no quality drop.
-   */
   const enter = useCallback(() => {
     if (leaving) return;
     setLeaving(true);
     setScene(SITE_SCENE);
-    window.setTimeout(() => router.push("/home"), 520);
+    router.push("/home");
   }, [leaving, router]);
 
   return (
@@ -126,6 +118,9 @@ export default function GatewayPage() {
               <path d="M2.5 8h11M9 3.5L13.5 8 9 12.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </motion.button>
+          <a href="/patient/?kind=doctor" className="mt-3 inline-flex min-h-12 items-center px-4 text-alabaster underline">
+            Sign in or book a visit
+          </a>
         </motion.div>
       </motion.section>
 
@@ -136,21 +131,21 @@ export default function GatewayPage() {
         transition={{ duration: 0.4, delay: leaving ? 0 : 0.9 }}
         className="absolute inset-x-0 bottom-5 z-10 flex flex-wrap items-center justify-center gap-2 px-4 sm:gap-4"
       >
-        <Link
+        <Link prefetch={false}
           href="/home"
           className="inline-flex min-h-[44px] items-center px-2.5 text-[0.65rem] font-bold uppercase tracking-[0.26em] text-alabaster/65 transition hover:text-gold-soft"
         >
           Overview
         </Link>
         <span className="h-3 w-px bg-alabaster/20" />
-        <Link
+        <Link prefetch={false}
           href="/privacy"
           className="inline-flex min-h-[44px] items-center px-2.5 text-[0.65rem] font-bold uppercase tracking-[0.26em] text-alabaster/65 transition hover:text-gold-soft"
         >
           Privacy Policy
         </Link>
         <span className="h-3 w-px bg-alabaster/20" />
-        <Link
+        <Link prefetch={false}
           href="/terms"
           className="inline-flex min-h-[44px] items-center px-2.5 text-[0.65rem] font-bold uppercase tracking-[0.26em] text-alabaster/65 transition hover:text-gold-soft"
         >

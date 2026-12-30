@@ -37,6 +37,20 @@ export function useLiveUpdates(enabled: boolean, onEvent?: (event: LiveEvent) =>
     let retryTimer: number | null = null;
     let pingTimer: number | null = null;
     let attempt = 0;
+    let pending: LiveEvent | undefined;
+    let flush: number | undefined;
+    const sync = { type: "sync.required", payload: {} };
+    const queue = (event: LiveEvent) => {
+      pending = pending ? sync : event;
+      if (flush !== undefined) return;
+      flush = window.setTimeout(() => {
+        flush = undefined;
+        if (active && pending) handle(pending);
+        pending = undefined;
+      }, 180);
+    };
+    const resume = () => { if (!document.hidden) queue(sync); };
+    document.addEventListener("visibilitychange", resume);
 
     const connect = () => {
       if (!active) return;
@@ -55,6 +69,7 @@ export function useLiveUpdates(enabled: boolean, onEvent?: (event: LiveEvent) =>
 
       ws.onopen = () => {
         if (!active) return;
+        if (attempt) queue(sync);
         attempt = 0;
         setConnected(true);
         pingTimer = window.setInterval(() => {
@@ -70,7 +85,7 @@ export function useLiveUpdates(enabled: boolean, onEvent?: (event: LiveEvent) =>
           const data = JSON.parse(msg.data) as { type?: string; event?: string; data?: Record<string, unknown> };
           const evType = data?.type ?? data?.event;
           if (evType && evType !== "pong") {
-            handle({ type: evType, payload: data.data ?? {} });
+            queue({ type: evType, payload: data.data ?? {} });
           }
         } catch {
           // ignore non-JSON frames
@@ -95,6 +110,8 @@ export function useLiveUpdates(enabled: boolean, onEvent?: (event: LiveEvent) =>
     connect();
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", resume);
+      window.clearTimeout(flush);
       setConnected(false);
       if (retryTimer) window.clearTimeout(retryTimer);
       if (pingTimer) window.clearInterval(pingTimer);

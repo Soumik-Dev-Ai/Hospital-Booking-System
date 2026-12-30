@@ -1,3 +1,4 @@
+import { clinicParts, initialWindow, type StaffWindow } from "../../../clinic";
 import { apiFetch } from "./api";
 import type {
   Appointment,
@@ -33,39 +34,31 @@ function mapBookingStatus(raw: unknown): BookingStatus {
   const s = String(raw || "").toUpperCase();
   if (s === "COMPLETED") return "completed";
   if (s.includes("CANCEL")) return "cancelled";
-  if (s === "PENDING" || s === "IN_PROGRESS") return "pending-results";
+  if (s === "PENDING_RESULTS" || s === "PENDING" || s === "IN_PROGRESS") return "pending-results";
   return "confirmed";
 }
 
-function isoDatePart(iso?: string | null, fallback = ""): string {
-  if (!iso) return fallback;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
-  return d.toISOString().slice(0, 10);
-}
-
-function isoTimePart(iso?: string | null): string {
-  if (!iso) return "09:00";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "09:00";
-  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
-}
-
-export async function loadAdminData(todayISO: string): Promise<MockData> {
-  const [patientsRes, doctorsRes, servicesRes, appointmentsRes, complianceRes, serviceRecordsRes] =
-    await Promise.all([
-      apiFetch<{ items?: Raw[] } | Raw[]>("/api/patients?page=1&page_size=100"),
-      apiFetch<Raw[]>("/api/admin/doctors"),
-      apiFetch<Raw[]>("/api/v1/public/services").catch(() => [] as Raw[]),
-      apiFetch<{ items?: Raw[] } | Raw[]>("/api/appointments?page=1&page_size=100"),
-      apiFetch<{ not_sent_by_doctor?: Raw[]; not_responded_by_user?: Raw[] }>(
-        "/api/v1/admin/patients/compliance"
-      ).catch(() => ({ not_sent_by_doctor: [], not_responded_by_user: [] })),
-      apiFetch<Raw[]>("/api/v1/service-records").catch(() => [] as Raw[]),
-    ]);
+export type AdminWindow = StaffWindow & {view: "visits" | "services" | "directory"; patient?: string};
+export async function loadAdminData(todayISO: string, signal?: AbortSignal,
+  window: AdminWindow = {...initialWindow,view:"visits"},
+  cached?: Pick<MockData, "doctors" | "services">,
+): Promise<MockData & {total:number}> {
+  const query = new URLSearchParams({page:String(window.page),scope:window.scope,view:window.view});
+  if (window.day) query.set("day",window.day);
+  if (window.service && window.view !== "directory") query.set("service",window.service);
+  if (window.patient) query.set("patient",window.patient);
+  const [bundle, doctorsRes, servicesRes] = await Promise.all([
+    apiFetch<Raw>("/api/admin/worklist?"+query, {signal}),
+    cached ? [] : apiFetch<Raw[]>("/api/admin/doctors", {signal}),
+    cached ? [] : apiFetch<Raw[]>("/api/v1/public/services", {signal}),
+  ]);
+  const {patients:patientsRes,appointments:appointmentsRes,records:serviceRecordsRes} = bundle;
+  const clock = {today:bundle.today,timezone:bundle.timezone};
+  if (!Array.isArray(patientsRes) || !Array.isArray(appointmentsRes) || !Array.isArray(serviceRecordsRes)
+      || !Number.isInteger(bundle.total)) throw new Error("Incomplete worklist response");
 
   const rawDoctors = unwrapItems<Raw>(doctorsRes);
-  const doctors: Doctor[] = rawDoctors.map((d, idx) => ({
+  const doctors: Doctor[] = cached?.doctors ?? rawDoctors.map((d, idx) => ({
     id: String(d.id),
     name: String(d.full_name || d.name || "Doctor"),
     specialty: String(d.specialty || "General Medicine"),
@@ -73,11 +66,11 @@ export async function loadAdminData(todayISO: string): Promise<MockData> {
     hue: typeof d.hue === "number" ? d.hue : (140 + idx * 37) % 360,
   }));
 
-  const fallbackDocId = doctors[0]?.id ?? "";
+  const assigned = new Map([...appointmentsRes,...serviceRecordsRes].map(a=>[a.patient_id,a.doctor_id]));
 
   const rawServices = unwrapItems<Raw>(servicesRes);
   const icons: ServiceIconId[] = ["cardio", "blood", "mri", "ct", "ultrasound", "xray", "physio", "derm"];
-  const services: Service[] = rawServices.map((s, idx) => ({
+  const services: Service[] = cached?.services ?? rawServices.map((s, idx) => ({
     id: String(s.id),
     name: String(s.name || "Clinical Service"),
     tagline: String(s.department || "Diagnostics"),
@@ -96,8 +89,8 @@ export async function loadAdminData(todayISO: string): Promise<MockData> {
     insurance: "Concierge Member",
     condition: "Active Care",
     note: "",
-    primaryDoctorId: fallbackDocId,
-    registeredAt: isoDatePart(p.created_at, todayISO),
+    primaryDoctorId: assigned.get(p.id) || "",
+    registeredAt: p.created_at ? clinicParts(p.created_at, clock.timezone).date : todayISO,
     hue: (130 + idx * 29) % 360,
   }));
 
@@ -105,30 +98,26 @@ export async function loadAdminData(todayISO: string): Promise<MockData> {
   const appointments: Appointment[] = rawApts.map((a) => ({
     id: String(a.id),
     patientId: String(a.patient_id),
-    doctorId: String(a.doctor_id || fallbackDocId),
-    serviceId: String(a.clinical_service_id || services[0]?.id || "consult"),
-    date: isoDatePart(a.scheduled_at, todayISO),
-    time: isoTimePart(a.scheduled_at),
+    doctorId: String(a.doctor_id || ""),
+    serviceId: String(a.clinical_service_id || "consult"),
+    ...clinicParts(a.scheduled_at, clock.timezone),
     status: mapApptStatus(a.status),
   }));
 
   const complianceItems: ComplianceItem[] = [];
-  for (const row of complianceRes?.not_sent_by_doctor || []) {
+  const names = new Map(patients.map(p => [p.id,p.name]));
+  for (const row of appointmentsRes) {
+    if (row.pending_results) {
+      complianceItems.push({
+        id:"result-"+row.id, appointmentId:row.id, kind:"lab",
+        label:"Pending results · "+(names.get(row.patient_id) ?? "Unavailable"),status:"pending-results",
+      });
+    }
+    if (row.assigned && !row.pending) continue;
     complianceItems.push({
-      id: `ns-${row.appointment_id}`,
-      appointmentId: String(row.appointment_id),
-      kind: "checklist",
-      label: `Checklist unsent · ${row.patient_name || row.email}`,
-      status: "not-sent",
-    });
-  }
-  for (const row of complianceRes?.not_responded_by_user || []) {
-    complianceItems.push({
-      id: `nr-${row.appointment_id}`,
-      appointmentId: String(row.appointment_id),
-      kind: "checklist",
-      label: `Awaiting patient intake · ${row.patient_name || row.email}`,
-      status: "sent",
+      id: "check-" + row.id, appointmentId: row.id, kind:"checklist",
+      label: (row.assigned ? "Awaiting patient intake · " : "Checklist unsent · ") + (names.get(row.patient_id) ?? "Unavailable"),
+      status: row.assigned ? "sent" : "not-sent",
     });
   }
 
@@ -136,18 +125,21 @@ export async function loadAdminData(todayISO: string): Promise<MockData> {
   const bookings: Booking[] = rawBookings.map((b) => ({
     id: String(b.id),
     patientId: String(b.patient_id),
-    doctorId: String(b.doctor_id || fallbackDocId),
-    serviceId: String(b.clinical_service_id || services[0]?.id || "service"),
+    doctorId: String(b.doctor_id || ""),
+    serviceId: String(b.clinical_service_id || "service"),
     date: String(b.booking_date || todayISO).slice(0, 10),
-    time: String(b.time_slot || "09:00"),
+    time: String(b.time_slot || "Unscheduled"),
     status: mapBookingStatus(b.status),
   }));
 
   return {
-    anchor: todayISO,
+    total: bundle.total,
+    anchor: clock.today,
     patients,
     doctors,
-    services,
+    services: [...services, ...Array.from(new Map(rawBookings.filter(b =>
+      !services.some(s => s.id === String(b.clinical_service_id || "service"))
+    ).map(b=>[b.clinical_service_id, {id:String(b.clinical_service_id || "service"),name:b.service_name,tagline:b.department,price:0,icon:"blood" as const}])).values())],
     appointments,
     items: complianceItems,
     bookings,

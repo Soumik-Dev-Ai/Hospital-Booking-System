@@ -65,7 +65,7 @@ export function Navbar() {
         }`}
       >
         {/* Brand */}
-        <Link href="/home" className="group flex items-center gap-3">
+        <Link prefetch={false} href="/home" className="group flex items-center gap-3">
           <BrandMark />
           <span className="flex flex-col leading-none">
             <span className="font-display text-[1.05rem] font-medium tracking-[0.22em] text-alabaster transition group-hover:text-gold-soft">
@@ -80,7 +80,7 @@ export function Navbar() {
         {/* Center links */}
         <nav className="hidden items-center gap-9 md:flex">
           {LINKS.map((l) => (
-            <Link
+            <Link prefetch={false}
               key={l.href}
               href={l.href}
               data-active={pathname === l.href}

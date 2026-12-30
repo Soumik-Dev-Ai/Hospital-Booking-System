@@ -1,3 +1,5 @@
+import { clinicParts, doctorWindow, initialWindow, type ClinicClock } from "../../../clinic";
+import { clinicZone, setClinicDay } from "./mock";
 import { apiFetch } from "./api";
 import type { Appointment, DoctorProfile, Patient } from "./mock";
 
@@ -13,28 +15,8 @@ function mapAppointmentStatus(raw: unknown): Appointment["status"] {
   return "upcoming";
 }
 
-function localDateTimeParts(iso?: string | null): { date: string; time: string } {
-  if (!iso) {
-    const now = new Date();
-    return { date: now.toISOString().slice(0, 10), time: "09:00" };
-  }
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    return { date: new Date().toISOString().slice(0, 10), time: "09:00" };
-  }
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return { date: `${y}-${m}-${day}`, time: `${hh}:${mm}` };
-}
-
 export function mapAppointment(r: Raw): Appointment {
-  const dt = r.scheduled_at ? localDateTimeParts(r.scheduled_at) : {
-    date: str(r.date ?? r.scheduled_date, new Date().toISOString().slice(0, 10)),
-    time: str(r.time, "09:00"),
-  };
+  const dt = clinicParts(r.scheduled_at, clinicZone);
   return {
     id: idStr(r.id),
     patientId: idStr(r.patient_id ?? r.patient?.id),
@@ -42,7 +24,9 @@ export function mapAppointment(r: Raw): Appointment {
     time: dt.time,
     type: str(r.type ?? r.kind, "Consultation") as Appointment["type"],
     status: mapAppointmentStatus(r.status),
-    duration: Number(r.duration_minutes ?? r.duration ?? 45),
+    duration: r.ends_at
+      ? Math.round((Date.parse(r.ends_at) - Date.parse(r.scheduled_at)) / 60000)
+      : Number(r.duration_minutes ?? r.duration ?? 45),
     notes: r.ref_code ? `Ref ${r.ref_code}` : (r.notes ?? r.note ?? undefined),
   };
 }
@@ -65,17 +49,20 @@ export function mapPatient(r: Raw): Patient {
   };
 }
 
-export async function fetchDoctorBundle(): Promise<{
+export async function fetchDoctorBundle(signal?: AbortSignal, window = initialWindow, current?: DoctorProfile): Promise<{
+  today: string; total: number;
   profile: DoctorProfile | null;
   appointments: Appointment[];
   patients: Patient[];
 }> {
-  const [profileRes, aptsRes] = await Promise.all([
-    apiFetch<Raw>("/api/doctor/me").catch(() => null),
-    apiFetch<{ items?: Raw[] } | Raw[]>("/api/doctor/appointments?page_size=100"),
+  const [profileRes, clock] = await Promise.all([
+    current ? null : apiFetch<Raw>("/api/doctor/me", { signal }),
+    apiFetch<ClinicClock>("/api/v1/public/clinic", { signal }),
   ]);
-
-  const rawList = Array.isArray(aptsRes) ? aptsRes : Array.isArray(aptsRes?.items) ? aptsRes.items : [];
+  const {items:rawList, total} = await apiFetch<{items:Raw[];total:number}>(
+    "/api/doctor/appointments?" + doctorWindow(window,clock.today), {signal});
+  if (!Array.isArray(rawList) || !Number.isInteger(total)) throw new Error("Incomplete schedule response");
+  setClinicDay(clock.today, clock.timezone);
   const appointments = rawList.map(mapAppointment);
   const patientsMap = new Map<string, Patient>();
   for (const r of rawList) {
@@ -96,7 +83,7 @@ export async function fetchDoctorBundle(): Promise<{
       }
     : null;
 
-  return { profile, appointments, patients: Array.from(patientsMap.values()) };
+  return { today:clock.today, total, profile:current ?? profile, appointments, patients: Array.from(patientsMap.values()) };
 }
 
 export async function fetchIntakeSummary(appointmentId: string) {

@@ -31,7 +31,7 @@ interface Props {
   records: ServiceRecord[];
   onToggleItem: (checklistId: string, itemIdx: number) => void;
   onSubmitItem: (checklistId: string, itemIdx: number, value: string) => void;
-  onSubmitChecklist: (checklistId: string) => void;
+  onSubmitChecklist: (checklistId: string) => Promise<void>;
   /** Deep-link: which tab to open when arriving from an appointment */
   focusTab?: "prescriptions" | "records" | null;
   /** Deep-link: which document to scroll to & highlight */
@@ -247,9 +247,13 @@ export default function RecordsView({
                     onToggleOpen={() => setExpanded(expanded === cl.id ? null : cl.id)}
                     onToggleItem={onToggleItem}
                     onSubmitItem={onSubmitItem}
-                    onSubmit={() => {
-                      onSubmitChecklist(cl.id);
-                      fireToast("Intake submitted. Your care team has been notified.");
+                    onSubmit={async () => {
+                      try {
+                        await onSubmitChecklist(cl.id);
+                        fireToast("Intake submitted.");
+                      } catch (error) {
+                        fireToast(error instanceof Error ? error.message : "Submission failed. Please retry.");
+                      }
                     }}
                   />
                 ))}
@@ -349,7 +353,7 @@ function ChecklistCard({
 }) {
   const done = checklist.items.filter((i) => i.done).length;
   const total = checklist.items.length;
-  const complete = done === total;
+  const complete = total > 0 && checklist.items.every(i => !i.required || (i.done && i.value?.trim()));
   const pct = total ? done / total : 0;
 
   return (

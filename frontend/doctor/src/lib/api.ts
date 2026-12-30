@@ -1,3 +1,4 @@
+import { readWithBackoff } from "../../../clinic";
 const env = (import.meta as ImportMeta & { env?: { VITE_API_URL?: string; NEXT_PUBLIC_API_URL?: string } }).env;
 export const API_BASE = (env?.VITE_API_URL || env?.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
@@ -80,10 +81,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, timeo
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(`${API_BASE}${path}`, {
+    const response = await readWithBackoff(`${API_BASE}${path}`, {
       ...options,
       headers,
-      signal: controller.signal,
+      signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
     });
     const raw = await response.text();
     let parsed: unknown = null;
@@ -98,6 +99,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, timeo
       throw new ApiError("Session expired. Please sign in again.", 401);
     }
 
+    if (response.status === 429) {
+      const wait = Number(response.headers.get("Retry-After"));
+      throw new ApiError(wait > 0 ? "Busy. Please retry in " + wait + " seconds." : "Busy. Please retry shortly.",429);
+    }
     if (!response.ok) {
       const msg =
         typeof parsed === "object" && parsed && "detail" in parsed

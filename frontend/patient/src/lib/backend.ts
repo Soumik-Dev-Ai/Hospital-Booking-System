@@ -1,3 +1,5 @@
+import { today, setClinicDay, clinicZone } from "../data/mock";
+import { clinicParts, type ClinicClock } from "../../../clinic";
 import { apiFetch } from "./api";
 import type {
   Appointment,
@@ -21,16 +23,16 @@ function initialsFromName(name: string): string {
 
 function offsetFromIsoDate(iso?: string | null): number {
   if (!iso) return 0;
-  const target = new Date(iso);
+  const target = new Date(iso.length > 10 && clinicZone ? clinicParts(iso, clinicZone).date : iso);
   if (Number.isNaN(target.getTime())) return 0;
-  const now = new Date();
+  const now = today;
   const a = Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate());
   const b = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   return Math.round((a - b) / 86400000);
 }
 
 export function isoDateFromOffset(offset: number): string {
-  const d = new Date();
+  const d = new Date(today);
   d.setDate(d.getDate() + offset);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -48,6 +50,8 @@ export function mapAppointment(r: Raw): Appointment {
 
   return {
     id: idStr(r.id),
+    doctorId: r.doctor_id,
+    serviceId: r.clinical_service_id,
     kind: r.kind === "service" ? "service" : "consult",
     title: text(r.title, "Consultation"),
     provider: text(r.provider, "Aurelis Care Team"),
@@ -74,6 +78,8 @@ export function mapChecklist(r: Raw): Checklist {
     submitted: Boolean(r.submitted),
     items: Array.isArray(r.items)
       ? r.items.map((x: Raw) => ({
+          id: x.id,
+          required: Boolean(x.required),
           label: text(x.label),
           done: Boolean(x.done ?? x.completed),
           value: x.value ?? undefined,
@@ -115,24 +121,49 @@ export function mapPatient(r: Raw): Patient {
   };
 }
 
-export async function fetchPatientBundle() {
-  const [profile, rawAppointments, rawChecklists, rawServiceRecords] = await Promise.all([
-    apiFetch<Raw>("/api/patient/me"),
-    apiFetch<Raw[]>("/api/patient/appointments"),
-    apiFetch<Raw[]>("/api/patient/checklists"),
-    apiFetch<Raw[]>("/api/patient/service-records").catch(() => [] as Raw[]),
+type Page = { items: Raw[]; more: boolean };
+
+export async function fetchTasks(signal: AbortSignal) {
+  const tasks = await apiFetch<Raw[]>("/api/patient/checklists?actionable=true", { signal });
+  return tasks.map(mapChecklist);
+}
+
+export async function fetchPatientBundle(signal: AbortSignal, silent: boolean) {
+  const [clock, profile, visits, tasks] = await Promise.all([
+    apiFetch<ClinicClock>("/api/v1/public/clinic", { signal }),
+    silent ? null : apiFetch<Raw>("/api/patient/me", { signal }),
+    apiFetch<{ upcoming: Raw[]; history: Raw[]; more: boolean; prescription_count: number }>(
+      "/api/patient/overview", { signal }),
+    apiFetch<Raw[]>("/api/patient/checklists?actionable=true", { signal }),
   ]);
+  signal.throwIfAborted();
+  setClinicDay(clock.today, clock.timezone);
+  return {
+    profile: profile && mapPatient(profile),
+    appointments: [...visits.upcoming, ...visits.history].map(mapAppointment),
+    more: visits.more,
+    prescriptionCount: visits.prescription_count,
+    checklists: tasks.map(mapChecklist),
+  };
+}
 
-  const appointments = (Array.isArray(rawAppointments) ? rawAppointments : []).map(mapAppointment);
-  const checklists = (Array.isArray(rawChecklists) ? rawChecklists : []).map(mapChecklist);
-  const serviceRecords = (Array.isArray(rawServiceRecords) ? rawServiceRecords : []).map(mapServiceRecord);
+export async function fetchHistory(page: number, signal: AbortSignal) {
+  const result = await apiFetch<Page>(`/api/patient/history?page=${page}`, { signal });
+  return { items: result.items.map(mapAppointment), more: result.more };
+}
 
-  let prescriptions: Prescription[] = [];
-  if (appointments.length) {
-    const groups = await Promise.all(
-      appointments.map((a) => apiFetch<Raw[]>(`/api/patient/appointments/${a.id}/prescriptions`).catch(() => []))
-    );
-    prescriptions = groups.flat().map((r: Raw) => {
+export async function fetchRecords(page: number, signal: AbortSignal, focus: { tab: string; id: string } | null) {
+  const query = (tab: string) => `/api/patient/${tab}?page=${page}` +
+    (focus?.tab === tab ? `&focus=${encodeURIComponent(focus.id)}` : "");
+  const [rx, services] = await Promise.all([
+    apiFetch<Page>(query("prescriptions"), { signal }),
+    apiFetch<Page & { checklists: Raw[] }>(query("records"), { signal }),
+  ]);
+  return {
+    more: rx.more || services.more,
+    submitted: services.checklists.map(mapChecklist),
+    serviceRecords: services.items.map(mapServiceRecord),
+    prescriptions: rx.items.map((r): Prescription => {
       const rxId = idStr(r.id);
       const med = text(r.medication_name ?? r.medication ?? r.prescription_text, "Clinical Prescription");
       const dosageParts = [r.dosage, r.frequency, r.duration].filter((x) => typeof x === "string" && x.trim());
@@ -147,22 +178,14 @@ export async function fetchPatientBundle() {
         refills: Number(r.refills ?? 0),
         notes: text(r.notes ?? r.prescription_text),
       };
-    });
-  }
-
-  return {
-    profile: mapPatient(profile),
-    appointments,
-    checklists,
-    prescriptions,
-    serviceRecords,
+    }),
   };
 }
 
-export async function fetchPatientCatalog() {
+export async function fetchPatientCatalog(signal?: AbortSignal) {
   const [d, s] = await Promise.all([
-    apiFetch<Raw[]>("/api/v1/public/doctors"),
-    apiFetch<Raw[]>("/api/v1/public/services"),
+    apiFetch<Raw[]>("/api/v1/public/doctors", { signal }),
+    apiFetch<Raw[]>("/api/v1/public/services", { signal }),
   ]);
   const doctors: Doctor[] = (Array.isArray(d) ? d : []).map((r: Raw) => {
     const name = text(r.full_name ?? r.name, "Clinician");
@@ -192,18 +215,22 @@ export async function fetchPatientCatalog() {
   return { doctors, clinicalServices };
 }
 
-export async function fetchDoctorFreeSlots(doctorId: string, isoDate: string): Promise<Slot[]> {
-  const rows = await apiFetch<Raw[]>(
-    `/api/v1/public/doctors/${encodeURIComponent(doctorId)}/free-slots?date=${encodeURIComponent(isoDate)}`
-  );
+export async function fetchFreeSlots(id: string, isoDate: string, service = false, doctorId?: string): Promise<Slot[]> {
+  const route = service ? "services" : "doctors";
+  const query = new URLSearchParams({ date: isoDate });
+  if (service && doctorId) query.set("doctor_id", doctorId);
+  const rows = await apiFetch<Raw[]>(`/api/v1/public/${route}/${encodeURIComponent(id)}/free-slots?${query}`);
   if (!Array.isArray(rows)) return [];
   return rows.map((r) => ({
-    time: String(r.start_time || "09:00").slice(0, 5),
+    id: r.id, doctorId: r.doctor_id,
+    time: String(r.start_time).slice(0, 5),
     free: r.is_booked ? 0 : 1,
   }));
 }
 
 export async function bookAppointment(payload: {
+  slot_id?: string;
+  request_id: string;
   doctor_id?: string;
   clinical_service_id?: string;
   scheduled_date: string;
@@ -229,11 +256,12 @@ export async function cancelAppointment(appointmentId: string): Promise<Appointm
 export async function rescheduleAppointment(
   appointmentId: string,
   scheduled_date: string,
-  time_slot: string
+  time_slot: string,
+  slot_id: string
 ): Promise<Appointment> {
   const res = await apiFetch<Raw>(`/api/patient/appointments/${encodeURIComponent(appointmentId)}`, {
     method: "PATCH",
-    body: JSON.stringify({ scheduled_date, time_slot }),
+    body: JSON.stringify({ scheduled_date, time_slot, slot_id }),
   });
   return mapAppointment(res);
 }

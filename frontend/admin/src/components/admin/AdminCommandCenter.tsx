@@ -1,17 +1,18 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ComplianceItem, MockData } from "@/lib/mock";
 import { ApiError, getStoredSession, logoutSession, type StoredSession } from "@/lib/api";
-import { loadAdminData } from "@/lib/backend";
+import { initialWindow, PAGE_SIZE } from "../../../../clinic";
+import { loadAdminData, type AdminWindow } from "@/lib/backend";
 import { useLiveUpdates } from "@/lib/useLiveUpdates";
 import { cn, formatDate } from "@/lib/utils";
-import { DoctorOversight } from "./DoctorOversight";
+const DoctorOversight = dynamic(() => import("./DoctorOversight").then(m => m.DoctorOversight), {loading: () => <p role="status">Loading workspace…</p>});
 import { PatientTracking } from "./PatientTracking";
-import { ServicesBookings } from "./ServicesBookings";
-import { OperationsSuite } from "./OperationsSuite";
-import { StaffAuthGate } from "./StaffAuthGate";
+const ServicesBookings = dynamic(() => import("./ServicesBookings").then(m => m.ServicesBookings), {loading: () => <p role="status">Loading workspace…</p>});
+const OperationsSuite = dynamic(() => import("./OperationsSuite").then(m => m.OperationsSuite), {loading: () => <p role="status">Loading workspace…</p>});
 import {
   CalendarIcon,
   CheckCircleIcon,
@@ -40,8 +41,11 @@ function emptyData(todayISO: string): MockData {
   };
 }
 
-export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
-  const [session, setSession] = useState<StoredSession | null>(() => getStoredSession());
+export function AdminCommandCenter({ todayISO, session, setSession }: {
+  todayISO: string;
+  session: StoredSession;
+  setSession: (session: StoredSession | null) => void;
+}) {
   const [data, setData] = useState<MockData>(() => emptyData(todayISO));
   const [items, setItems] = useState<ComplianceItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -59,40 +63,61 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
     }, 3200);
   }, []);
 
+  const [filter, setFilter] = useState<AdminWindow>({...initialWindow,view:"visits"});
+  const [total,setTotal] = useState(0);
+  const catalogue = useRef<{stamp:number; data:Pick<MockData,"services"|"doctors">} | null>(null);
+  const revision = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const lastSuccess = useRef("never");
   const refresh = useCallback(async (silent = false) => {
     const active = getStoredSession();
     if (!active || active.user.role !== "admin") return;
     if (!silent) setLoading(true);
     setLoadError(null);
+    const current = ++revision.current;
+    request.current?.abort();
+    const { signal } = request.current = new AbortController();
     try {
-      const next = await loadAdminData(todayISO);
+      const cached = catalogue.current;
+      const reuse = cached && Date.now()-cached.stamp < 60000 ? cached.data : undefined;
+      const next = await loadAdminData(todayISO, signal,filter,reuse);
+      if (current === revision.current && filter.page>1 && next.total <= (filter.page-1)*PAGE_SIZE) {
+        setFilter({...filter,page:Math.max(1, Math.ceil(next.total/PAGE_SIZE))});
+        return;
+      }
+      if (current !== revision.current) return;
+      lastSuccess.current = new Date().toLocaleString();
+      if (!reuse) catalogue.current = {stamp:Date.now(),data:{services:next.services, doctors:next.doctors}};
+      setTotal(next.total);
       setData(next);
       setItems(next.items);
     } catch (err) {
+      if (current !== revision.current) return;
       if (err instanceof ApiError && err.status === 401) {
         setSession(null);
-      } else if (!silent) {
+      } else {
         setLoadError(err instanceof Error ? err.message : "Unable to load live admin telemetry.");
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (current === revision.current) setLoading(false);
     }
-  }, [todayISO]);
+  }, [todayISO,filter,setSession]);
 
   useEffect(() => {
     if (session?.user.role === "admin") {
+      setData(emptyData(todayISO));
+      setItems([]);
+      setTotal(0);
       void refresh(false);
     }
+    return () => { revision.current++; request.current?.abort(); };
   }, [session, refresh]);
 
   const { connected } = useLiveUpdates(session?.user.role === "admin", (ev) => {
     notify(`Live update · ${String(ev.type).replace(/\./g, " ")}`);
+    if (/doctor|service|sync/i.test(ev.type)) catalogue.current = null;
     void refresh(true);
   });
-
-  if (!session) {
-    return <StaffAuthGate onAuthenticated={setSession} />;
-  }
 
   if (session.user.role !== "admin") {
     const dest = session.user.role === "doctor" ? "/doctor/" : "/patient/";
@@ -280,7 +305,7 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
                 {connected ? "Portal Pusher · Live" : "Operations Sync"}
               </p>
               <p className="mt-0.5 text-sm font-semibold text-forest-800">
-                {formatDate(data.anchor)}
+                {data.anchor ? formatDate(data.anchor) : "Loading clinic date…"}
               </p>
             </div>
           </div>
@@ -288,7 +313,7 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
 
         {loadError && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warn-500/40 bg-warn-50 px-5 py-3.5 text-sm text-warn-700">
-            <span>{loadError}</span>
+            <span role="alert">Worklists unavailable. {loadError} Last updated {lastSuccess.current}</span>
             <button
               type="button"
               onClick={() => void refresh()}
@@ -315,7 +340,11 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
               <button
                 key={t.key}
                 type="button"
-                onClick={() => setTab(t.key)}
+                onClick={() => {
+                  setTab(t.key);
+                  if (t.key !== "operations") setFilter(f => ({...f, page:1, patient:undefined,
+                    view:t.key==="services" ? "services":"visits", scope:t.key==="doctors" ? "day":f.scope}));
+                }}
                 className={cn(
                   "relative flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-4 py-2.5 text-[13px] font-semibold transition-colors sm:px-5 sm:text-sm",
                   active
@@ -355,6 +384,34 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
         </nav>
 
         {/* ––––– Active tab content ––––– */}
+        {tab !== "operations" && <nav aria-label="Worklist pages" className="glass mb-5 flex flex-wrap items-center gap-3 rounded-2xl p-4 text-sm text-forest-900">
+          {tab === "patients" && <select aria-label="Worklist" className="min-h-11 rounded-xl bg-white px-3" value={filter.view}
+            onChange={e => setFilter({...filter, patient:undefined, page:1,view:e.target.value as AdminWindow["view"]})}>
+            <option value="visits">Visits</option><option value="directory">Patient directory</option>
+          </select>}
+          {filter.view !== "directory" && <>
+            {tab !== "doctors" && <select aria-label="Schedule range" className="min-h-11 rounded-xl bg-white px-3" value={filter.scope}
+              onChange={e => setFilter({...filter,page:1,scope:e.target.value as AdminWindow["scope"]})}>
+              <option value="day">One day</option><option value="week">Seven days</option>
+              <option value="open">All open, including overdue</option><option value="all">All dates</option>
+            </select>}
+            {(filter.scope==="day" || filter.scope==="week") && <label>From <input aria-label="Clinic start date" type="date"
+              className="min-h-11 rounded-xl bg-white px-3" value={filter.day||data.anchor}
+              onChange={e=>setFilter({...filter,page:1,day:e.target.value})}/></label>}
+            <select aria-label="Service" className="min-h-11 max-w-full rounded-xl bg-white px-3" value={filter.service}
+              onChange={e => setFilter({...filter,page:1,service:e.target.value})}>
+              <option value="">All services</option>{data.services.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </>}
+          <button type="button" className="min-h-11 px-3 disabled:opacity-50" disabled={loading||filter.page<=1}
+            onClick={()=>setFilter({...filter,page:filter.page-1})}>Previous</button>
+          <span role="status">{loading ? "Loading…" : loadError ? "Unavailable" : "Page "+filter.page+" of "+Math.max(1,Math.ceil(total/PAGE_SIZE))+" · "+total+" matches"}</span>
+          <button type="button" className="min-h-11 px-3 disabled:opacity-50" disabled={loading||filter.page*PAGE_SIZE>=total}
+            onClick={()=>setFilter({...filter,page:filter.page+1})}>Next</button>
+          {filter.patient && <button type="button" className="min-h-11 underline" onClick={()=>setFilter({...filter,patient:undefined,page:1})}>Clear patient filter</button>}
+          <button type="button" className="min-h-11 underline" onClick={()=>setFilter({...initialWindow,scope:"day",view:tab==="services"?"services":"visits"})}>Today</button>
+          <p className="w-full text-xs">Cards and totals reflect this page only. Select all dates for history.</p>
+        </nav>}
         <AnimatePresence mode="wait">
           <motion.div
             key={tab}
@@ -367,11 +424,11 @@ export function AdminCommandCenter({ todayISO }: { todayISO: string }) {
               <PatientTracking
                 data={data}
                 items={items}
-                setItems={setItems}
-                notify={notify}
+                directory={filter.view==="directory"}
+                showVisits={patient=>setFilter({...initialWindow, view:"visits",scope:"all",patient})}
               />
             )}
-            {tab === "doctors" && <DoctorOversight data={data} items={items} />}
+            {tab === "doctors" && <DoctorOversight data={data} items={items} date={filter.day||data.anchor} />}
             {tab === "services" && <ServicesBookings data={data} items={items} />} 
             {tab === "operations" && <OperationsSuite onToast={notify} />}
           </motion.div>

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  apiFetch,
   getStoredSession,
   fetchLiveSystemHealth,
   fetchLiveAuditLogs,
@@ -21,6 +22,54 @@ import {
   type LiveSystemHealth,
   type LiveAuditLog,
 } from "@/lib/api";
+
+type QueueStats = { pending: number; exhausted: number; oldest_seconds: number };
+type Operations = {
+  jobs: { worker: { overdue: boolean }; daily: { overdue: boolean } };
+  delivery: QueueStats;
+  intake: QueueStats;
+  slot_discrepancies: number;
+};
+
+function QueueHealth() {
+  const [state,setState] = useState<Operations | null>(null);
+  const [failed,setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const {signal} = controller;
+    let busy = false;
+    async function check() {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        const data = await apiFetch<Operations>("/api/cron/operations",{signal});
+        if (!signal.aborted) { setState(data); setFailed(false); }
+      } catch {
+        if (!signal.aborted) { setState(null); setFailed(true); }
+      } finally { busy = false; }
+    }
+    void check();
+    const timer = window.setInterval(check,60000);
+    document.addEventListener("visibilitychange",check);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",check);
+    };
+  },[]);
+  if (!state) return <p role="status" className="col-span-full p-4">{failed ? "Queue status unavailable. Verify worker operation." : "Checking queues…"}</p>;
+  const alert = state.jobs.worker.overdue || state.jobs.daily.overdue || state.slot_discrepancies > 0 ||
+    [state.delivery,state.intake].some(q => q.exhausted > 0 || q.oldest_seconds > 120);
+  return <section aria-label="Queue monitoring" role={alert ? "alert" : "status"}
+    className={"col-span-full rounded-2xl border p-5 text-sm "+(alert ? "border-amber-500 bg-amber-50 text-amber-950" : "bg-white text-forest-900")}>
+    <h4 className="mb-2 font-semibold">{state.jobs.worker.overdue ? "Worker heartbeat overdue" : "Worker heartbeat current"}</h4>
+    <p>Daily job {state.jobs.daily.overdue ? "overdue":"current"} · {state.slot_discrepancies} slot discrepancies</p>
+    {(["delivery","intake"] as const).map(key=><p key={key}>
+      {key==="delivery"?"Delivery":"Intake"} · {state[key].pending} pending · {state[key].exhausted} exhausted · oldest {state[key].oldest_seconds}s
+    </p>)}
+    {alert && <p className="mt-2 font-semibold">Review the worker and pending actions before confirming delivery.</p>}
+  </section>;
+}
 
 type Tab = "audit" | "health" | "settings" | "staff" | "doctors";
 
@@ -47,6 +96,8 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
     specialty: "",
     fee: "$240",
   });
+  const [saving, setSaving] = useState(false);
+  const [settingsReady, setSettingsReady] = useState(false);
   const [clinicSettings, setClinicSettings] = useState<LiveClinicSettings>({
     warning_hours_before: 48,
     reminder_hours_before: 24,
@@ -59,12 +110,11 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
     let mounted = true;
 
     async function loadLiveData() {
-      const [healthData, logsData, staffData, docData, settingsData] = await Promise.all([
+      const [healthData, logsData, staffData, docData] = await Promise.all([
         fetchLiveSystemHealth(),
         fetchLiveAuditLogs(),
         fetchLiveStaffUsers(),
         fetchLiveDoctors(),
-        fetchLiveSettings(),
       ]);
       if (!mounted) return;
       if (healthData) setLiveHealth(healthData);
@@ -90,8 +140,14 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
           }))
         );
       }
-      if (settingsData) setClinicSettings(settingsData);
     }
+
+    void fetchLiveSettings().then(settingsData => {
+      if (mounted && settingsData) {
+        setClinicSettings(settingsData);
+        setSettingsReady(true);
+      }
+    });
 
     void loadLiveData();
     return () => {
@@ -124,65 +180,56 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
 
   // Compute live health items
   const healthCards = useMemo(() => {
-    if (!liveHealth) {
-      return [
-        { name: "PostgreSQL", detail: "Connected · Supabase Pooler (:6543)", healthy: true },
-        { name: "Gmail Watch", detail: "Active · Live webhook listener", healthy: true },
-        { name: "AI Providers", detail: "4 providers available (OpenRouter + NIM)", healthy: true },
-        { name: "Google Sheets Sync", detail: "Live Bi-directional Sync Active", healthy: true },
-        { name: "HTTP Metrics", detail: "1,248 requests · 118ms avg", healthy: true },
-        { name: "Recent Cron Runs", detail: "5 completed · 0 failed", healthy: true },
-      ];
-    }
+    if (!liveHealth) return [{ name: "System health", detail: "Unavailable. Reopen this panel to retry.", healthy: false }];
 
     const renewDays = liveHealth.gmail_watch_expiration
       ? Math.max(0, Math.round((new Date(liveHealth.gmail_watch_expiration).getTime() - Date.now()) / (1000 * 3600 * 24)))
-      : 12;
+      : "unknown";
 
     const aiCount = [
       liveHealth.ai_openrouter,
       liveHealth.ai_nim,
       liveHealth.ai_groq,
       liveHealth.ai_cerebras,
-    ].filter((p) => p && p !== "not-configured").length || 2;
+    ].filter((p) => p && p !== "not-configured").length;
 
-    const reqCount = liveHealth.http_metrics?.total_requests ?? 1248;
-    const avgLatency = Math.round(liveHealth.http_metrics?.avg_latency_ms ?? 118);
+    const reqCount = liveHealth.http_metrics?.total_requests ?? 0;
+    const avgLatency = Math.round(liveHealth.http_metrics?.avg_latency_ms ?? 0);
 
-    const cronSuccess = liveHealth.recent_cron_runs?.length ?? 5;
+    const cronSuccess = liveHealth.recent_cron_runs?.length ?? 0;
 
     return [
       {
         name: "PostgreSQL",
-        detail: liveHealth.postgres_connected ? "Connected · Supabase Pooler (:6543)" : "Disconnected",
+        detail: liveHealth.postgres_connected ? "Connected" : "Disconnected",
         healthy: liveHealth.postgres_connected,
       },
       {
         name: "Gmail Watch",
-        detail: liveHealth.gmail_watch_active ? `Active · renews in ${renewDays} days` : "Configured / Standby",
-        healthy: true,
+        detail: liveHealth.gmail_watch_active ? `Active · renews in ${renewDays} days` : "Inactive",
+        healthy: !!liveHealth.gmail_watch_active,
       },
       {
         name: "AI Providers",
-        detail: `${aiCount} configured (OpenRouter + NIM)`,
-        healthy: true,
+        detail: `${aiCount} configured`,
+        healthy: aiCount > 0,
       },
       {
         name: "Google Sheets Sync",
         detail: liveHealth.last_sheets_sync_at
           ? `Synced ${liveHealth.last_sheets_sync_ok ? "successfully" : "with warnings"}`
-          : "Live Bi-directional Sync Active",
-        healthy: liveHealth.last_sheets_sync_ok !== false,
+          : "No sync recorded",
+        healthy: !!liveHealth.last_sheets_sync_at && !!liveHealth.last_sheets_sync_ok,
       },
       {
         name: "HTTP Metrics",
-        detail: `${reqCount.toLocaleString()} requests · ${avgLatency}ms avg`,
-        healthy: true,
+        detail: liveHealth.http_metrics ? `${reqCount.toLocaleString()} requests · ${avgLatency}ms avg` : "Unavailable",
+        healthy: !!liveHealth.http_metrics,
       },
       {
         name: "Recent Cron Runs",
-        detail: `${cronSuccess} completed · 0 failed`,
-        healthy: true,
+        detail: `${cronSuccess} runs recorded`,
+        healthy: cronSuccess > 0,
       },
     ];
   }, [liveHealth]);
@@ -465,6 +512,7 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
           {/* TAB 2: SYSTEM HEALTH (REAL METRICS) */}
           {tab === "health" && (
             <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              <QueueHealth />
               {healthCards.map((card, i) => (
                 <motion.article
                   key={card.name}
@@ -494,20 +542,26 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
           )}
 
           {/* TAB 3: SETTINGS */}
-          {tab === "settings" && (
+          {tab === "settings" && !settingsReady && <p role="status">Waiting for clinic settings. Reopen this panel to retry.</p>}
+          {tab === "settings" && settingsReady && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (saving) return;
+                setSaving(true);
                 try {
                   const saved = await saveLiveSettings(clinicSettings);
                   setClinicSettings(saved);
                   onToast("Clinic configuration saved to database");
                 } catch (err) {
                   onToast(err instanceof Error ? err.message : "Failed to save clinic settings");
+                } finally {
+                  setSaving(false);
                 }
               }}
-              className="grid gap-4 sm:grid-cols-2"
+              aria-busy={saving}
             >
+              <fieldset disabled={saving} className="grid gap-4 sm:grid-cols-2">
               <label className="text-xs font-semibold text-forest-700">
                 Warning Hours Before Visit
                 <input
@@ -545,7 +599,7 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                 Daily Cron Time (UTC HH:MM)
                 <input
                   value={clinicSettings.daily_cron_time}
-                  onChange={(e) => setClinicSettings({ ...clinicSettings, daily_cron_time: e.target.value })}
+                  readOnly
                   className="mt-1.5 min-h-[44px] w-full rounded-xl border border-forest-900/10 bg-white/80 px-4 py-2.5 text-sm text-forest-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-forest-600/20"
                 />
               </label>
@@ -553,10 +607,10 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                 <input
                   type="checkbox"
                   checked={clinicSettings.dry_run_mode}
-                  onChange={(e) => setClinicSettings({ ...clinicSettings, dry_run_mode: e.target.checked })}
+                  disabled
                   className="h-4 w-4 rounded border-forest-900/20"
                 />
-                Dry-run mode (suppress outbound automated cancellations)
+                Dry-run mode · Staff review required. Automatic cancellation disabled.
               </label>
               <div className="sm:col-span-2 pt-2">
                 <motion.button
@@ -568,6 +622,7 @@ export function OperationsSuite({ onToast }: { onToast: (message: string) => voi
                   Save Changes
                 </motion.button>
               </div>
+              </fieldset>
             </form>
           )}
 

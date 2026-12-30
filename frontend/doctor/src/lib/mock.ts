@@ -91,8 +91,15 @@ export const addDays = (d: Date, n: number) => {
 };
 
 const TODAY = new Date();
-export const todayKey = dateKey(TODAY);
-export const yesterdayKey = dateKey(addDays(TODAY, -1));
+export let todayKey = dateKey(TODAY);
+export let yesterdayKey = dateKey(addDays(TODAY, -1));
+export let clinicZone = "";
+export function setClinicDay(day: string, timezone: string) {
+  TODAY.setTime(new Date(day + "T12:00:00").getTime());
+  todayKey = day;
+  yesterdayKey = dateKey(addDays(TODAY, -1));
+  clinicZone = timezone;
+}
 
 const k = (n: number) => dateKey(addDays(TODAY, n));
 

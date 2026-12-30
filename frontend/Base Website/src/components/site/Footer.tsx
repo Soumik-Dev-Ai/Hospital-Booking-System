@@ -35,7 +35,7 @@ export function Footer() {
               { href: "/patient/", label: "Patient Portal" },
             ].map((l) => (
               <li key={l.href}>
-                <Link
+                <Link prefetch={false}
                   href={l.href}
                   className="text-[0.82rem] text-alabaster/60 transition hover:pl-1 hover:text-gold-soft"
                 >
@@ -53,7 +53,7 @@ export function Footer() {
               { href: "/terms", label: "Terms of Service" },
             ].map((l) => (
               <li key={l.href}>
-                <Link
+                <Link prefetch={false}
                   href={l.href}
                   className="text-[0.82rem] text-alabaster/60 transition hover:pl-1 hover:text-gold-soft"
                 >

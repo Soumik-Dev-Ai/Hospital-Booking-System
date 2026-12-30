@@ -1,9 +1,11 @@
+import { initialWindow, PAGE_SIZE, type StaffWindow } from "../../clinic";
 import { useState } from "react";
+import { lazy, Suspense } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import Background from "./components/Background";
 import Header from "./components/Header";
-import AppointmentsHub from "./components/AppointmentsHub";
-import ActionsDesk from "./components/ActionsDesk";
+const AppointmentsHub = lazy(() => import("./components/AppointmentsHub"));
+const ActionsDesk = lazy(() => import("./components/ActionsDesk"));
 import PatientModal from "./components/PatientModal";
 import { DoctorFeatureDock } from "./components/DoctorFeatureDock";
 import { StaffAuthGate } from "./components/StaffAuthGate";
@@ -24,7 +26,7 @@ function Workspace({ onLogout }: { onLogout: () => void }) {
     loading,
     error,
     connected,
-    refresh,
+    refresh, filter,selectWindow,total,today,
     patientById,
     pushToast,
   } = useWorkspace();
@@ -65,9 +67,26 @@ function Workspace({ onLogout }: { onLogout: () => void }) {
       <Header tab={tab} onTab={setTab} onLogout={onLogout} />
 
       <main className="mx-auto w-full max-w-[88rem] px-4 pt-28 pb-28 sm:px-6">
+        {tab==="schedule" && <nav aria-label="Schedule pages" className="mb-5 flex flex-wrap items-center gap-3 rounded-2xl border border-white/20 bg-black/30 p-4 text-sm text-white">
+          <select className="min-h-11 rounded-xl bg-white px-3 text-black" aria-label="Schedule range" value={filter.scope}
+            onChange={e=>selectWindow({...filter,scope:e.target.value as StaffWindow["scope"],page:1})}>
+            <option value="day">One day</option><option value="week">Seven days</option>
+            <option value="open">All open, including overdue</option><option value="all">All dates</option>
+          </select>
+          {(filter.scope==="day"||filter.scope==="week") && <label>From <input type="date" aria-label="Clinic start date"
+            className="min-h-11 rounded-xl bg-white px-3 text-black" value={filter.day||today}
+            onChange={e=>selectWindow({...filter,day:e.target.value,page:1})}/></label>}
+          <button className="min-h-11 underline" onClick={()=>selectWindow({...initialWindow,scope:"day"})}>Today</button>
+          <button className="min-h-11 px-3 disabled:opacity-50" disabled={loading||filter.page===1}
+            onClick={()=>selectWindow({...filter,page:filter.page-1})}>Previous</button>
+          <span role="status">{loading ? "Loading…" : error ? "Unavailable" : "Page "+filter.page+" of "+Math.max(1,Math.ceil(total/PAGE_SIZE))+" · "+total+" visits"}</span>
+          <button className="min-h-11 px-3 disabled:opacity-50" disabled={loading||filter.page*PAGE_SIZE>=total}
+            onClick={()=>selectWindow({...filter,page:filter.page+1})}>Next</button>
+          <p className="w-full text-xs">Schedules, actions and totals use this page. Select all dates for history.</p>
+        </nav>}
         {error && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber/35 bg-amber/10 px-5 py-3.5 text-sm text-alabaster">
-            <span>{error}</span>
+            <span role="alert">{error}</span>
             <button
               type="button"
               onClick={() => void refresh()}
@@ -96,6 +115,7 @@ function Workspace({ onLogout }: { onLogout: () => void }) {
             </div>
           </div>
         ) : (
+          <Suspense fallback={<p role="status">Loading workspace…</p>}>
           <AnimatePresence mode="wait">
             {tab === "schedule" ? (
               <motion.div
@@ -119,6 +139,7 @@ function Workspace({ onLogout }: { onLogout: () => void }) {
               </motion.div>
             )}
           </AnimatePresence>
+          </Suspense>
         )}
       </main>
 
@@ -145,7 +166,7 @@ export default function App() {
     return (
       <>
         <TransitionDissolve />
-        <StaffAuthGate onAuthenticated={setSession} />
+        <main><StaffAuthGate onAuthenticated={setSession} /></main>
       </>
     );
   }

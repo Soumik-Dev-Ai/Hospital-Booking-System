@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { clinicZone, dateFromOffset, type Slot } from "../data/mock";
+import { fetchFreeSlots, isoDateFromOffset } from "../lib/backend";
 import { motion } from "framer-motion";
 import { cn } from "../utils/cn";
 import {
@@ -34,7 +36,7 @@ interface Props {
   onViewPrescription: (rxId: string) => void;
   onViewRecord: (recId: string) => void;
   onCancelAppointment?: (id: string) => Promise<void>;
-  onRescheduleAppointment?: (id: string, date: string, time: string) => Promise<void>;
+  onRescheduleAppointment?: (id: string, date: string, time: string, slotId: string) => Promise<void>;
 }
 
 export default function AppointmentsHub({
@@ -189,7 +191,7 @@ export default function AppointmentsHub({
             title="Past appointments"
             right={
               <span className="inline-flex items-center gap-2 rounded-full border border-forest-900/10 bg-alabaster-200/60 px-3.5 py-1.5 text-[11.5px] font-semibold text-forest-700 shadow-sm backdrop-blur-md">
-                {past.length} completed
+                {past.length} shown
               </span>
             }
           />
@@ -267,18 +269,27 @@ function AppointmentCard({
   apt: Appointment;
   isNew: boolean;
   onCancel?: (id: string) => Promise<void>;
-  onReschedule?: (id: string, date: string, time: string) => Promise<void>;
+  onReschedule?: (id: string, date: string, time: string, slotId: string) => Promise<void>;
 }) {
   const date = dayLabel(apt.dayOffset);
-  const dayNum = new Date();
-  dayNum.setDate(dayNum.getDate() + apt.dayOffset);
+  const dayNum = dateFromOffset(apt.dayOffset);
   const [rescheduling, setRescheduling] = useState(false);
-  const [newDate, setNewDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + Math.max(1, apt.dayOffset + 1));
-    return d.toISOString().slice(0, 10);
-  });
-  const [newTime, setNewTime] = useState(apt.time || "10:00");
+  const [newDate, setNewDate] = useState(() => isoDateFromOffset(Math.max(1, apt.dayOffset + 1)));
+  const [options, setOptions] = useState<Slot[] | null>(null);
+  const [selected, setSelected] = useState("");
+  const slot = options?.find(s => s.id === selected);
+  useEffect(() => {
+    let active = true;
+    setSelected("");
+    setOptions(null);
+    setErr(null);
+    if (rescheduling && newDate && apt.doctorId) {
+      fetchFreeSlots(apt.serviceId || apt.doctorId, newDate, !!apt.serviceId, apt.doctorId)
+        .then(rows => { if (active) setOptions(rows); })
+        .catch(() => { if (active) setErr("Unable to load slots. Try another date."); });
+    }
+    return () => { active = false; };
+  }, [rescheduling, newDate, apt.doctorId, apt.serviceId]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -358,24 +369,24 @@ function AppointmentCard({
                   onChange={(e) => setNewDate(e.target.value)}
                   className="min-h-[44px] flex-1 rounded-xl border border-forest-900/15 bg-white px-3 text-xs font-medium text-forest-950"
                 />
-                <input
-                  type="time"
-                  value={newTime}
-                  onChange={(e) => setNewTime(e.target.value)}
-                  className="min-h-[44px] rounded-xl border border-forest-900/15 bg-white px-3 text-xs font-medium text-forest-950"
-                />
+                <select aria-label="Available appointment time" value={selected}
+                  onChange={e => setSelected(e.target.value)}
+                  className="min-h-[44px] rounded-xl border border-forest-900/15 bg-white px-3 text-xs">
+                  <option value="">{!options ? "Checking times…" : options.length ? "Select a time" : "No available slots"}</option>
+                  {options?.map(s => <option key={s.id} value={s.id}>{s.time} · {clinicZone}</option>)}
+                </select>
               </div>
               {err && <p className="text-xs font-medium text-red-700">{err}</p>}
               <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !slot}
                   onClick={async () => {
-                    if (!onReschedule) return;
+                    if (!onReschedule || !slot) return;
                     setBusy(true);
                     setErr(null);
                     try {
-                      await onReschedule(apt.id, newDate, newTime);
+                      await onReschedule(apt.id, newDate, slot.time, selected);
                       setRescheduling(false);
                     } catch (e) {
                       setErr(e instanceof Error ? e.message : "Could not reschedule");
