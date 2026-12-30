@@ -39,7 +39,7 @@ class TestCancelRaceFix:
         sess.close = AsyncMock()
 
         async_session_factory_mock = AsyncMock(return_value=sess)
-        with patch("pipeline.enforcement_actions.async_session_factory", async_session_factory_mock):
+        with patch("core.database.async_session_factory", async_session_factory_mock):
             ctx = {"job_try": 1}
             await cancel_appointment_via_calendly(ctx, str(appointment.id))
             # Calendly DELETE MUST NOT happen — patient is compliant
@@ -68,7 +68,7 @@ class TestCancelRaceFix:
         sess.close = AsyncMock()
 
         async_session_factory_mock = AsyncMock(return_value=sess)
-        with patch("pipeline.enforcement_actions.async_session_factory", async_session_factory_mock):
+        with patch("core.database.async_session_factory", async_session_factory_mock):
             ctx = {"job_try": 1}
             await cancel_appointment_via_calendly(ctx, str(appointment.id))
             mock_calendly_client.cancel_event.assert_not_called()
@@ -95,7 +95,7 @@ class TestCancelRaceFix:
         sess.close = AsyncMock()
 
         async_session_factory_mock = AsyncMock(return_value=sess)
-        with patch("pipeline.enforcement_actions.async_session_factory", async_session_factory_mock):
+        with patch("core.database.async_session_factory", async_session_factory_mock):
             ctx = {"job_try": 2}
             await cancel_appointment_via_calendly(ctx, str(appointment.id))
             mock_calendly_client.cancel_event.assert_not_called()
@@ -136,9 +136,9 @@ class TestDryRunSourceInQueue:
         sess.close = AsyncMock()
 
         async_session_factory_mock = AsyncMock(return_value=sess)
-        with patch("pipeline.enforcement_actions.async_session_factory", async_session_factory_mock):
+        with patch("core.database.async_session_factory", async_session_factory_mock):
             # env says dry_run = False, but DB says True — DB should win
-            with patch("pipeline.enforcement_actions.settings") as mock_env:
+            with patch("core.config.settings") as mock_env:
                 mock_env.dry_run_mode = False
                 mock_env.doctor_email = "d@clinic.com"
                 mock_env.app_base_url = "https://example.com"

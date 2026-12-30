@@ -1,10 +1,9 @@
 """Phase 5 verification: schema serialization, JWT revocation, OTP lockout, Postgres/async concurrency races, WS isolation, and burst rate limits."""
 import asyncio
-import json
 import os
 import tempfile
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
@@ -30,22 +29,15 @@ from models import (
     ActorType,
     Appointment,
     AppointmentStatus,
-    AuditLog,
-    Checklist,
-    ChecklistItem,
     Doctor,
-    IntakeSubmission,
     Patient,
-    Prescription,
     PrescriptionStatus,
     TimeSlot,
 )
 from schemas.schemas import (
     AppointmentCompleteRequest,
     AuditLogOut,
-    ChecklistOut,
     IntakeSubmissionOut,
-    PatientAppointmentOut,
     PatientBookAppointmentRequest,
     PatientMagicLinkRequest,
     PatientMagicVerifyRequest,
@@ -140,6 +132,8 @@ async def test_concurrent_booking_race_allows_only_one_winner(file_engine):
     async with maker() as setup_db:
         doc = Doctor(id=doc_id, full_name="Dr. Race", email="drrace@clinic.com", specialty="Internal")
         setup_db.add(doc)
+        setup_db.add(TimeSlot(doctor_id=doc_id, date=target_day, start_time=datetime.min.time().replace(hour=11),
+                              end_time=datetime.min.time().replace(hour=12)))
         for idx, pid in enumerate(pat_ids):
             setup_db.add(Patient(id=pid, full_name=f"Patient {idx}", email=f"p{idx}@race.test"))
         await setup_db.commit()
@@ -272,7 +266,7 @@ async def test_complete_vs_calendly_cancel_race_never_overwrites_completed(file_
                 staff=staff,
             )
 
-    with patch("pipeline.enforcement_actions.async_session_factory", maker):
+    with patch("core.database.async_session_factory", maker):
         res = await cancel_appointment_via_calendly({}, str(apt_id))
         assert res["cancelled"] is False
 
@@ -330,6 +324,9 @@ async def test_google_calendar_sync_on_book_reschedule_cancel(file_engine):
 
     async with maker() as s:
         s.add(Doctor(id=doc_id, full_name="Dr. GCal", email="gcaldoc@example.com", specialty="Cardiology"))
+        for day, hour in [(day1, 9), (day2, 11)]:
+            s.add(TimeSlot(doctor_id=doc_id, date=day, start_time=datetime.min.time().replace(hour=hour, minute=30),
+                           end_time=datetime.min.time().replace(hour=hour+1, minute=30)))
         s.add(Patient(id=pat_id, full_name="GCal Pat", email="gcalpat@example.com"))
         await s.commit()
 

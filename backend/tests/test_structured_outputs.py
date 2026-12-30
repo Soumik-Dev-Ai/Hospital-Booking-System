@@ -8,13 +8,12 @@ Verifies:
   - IntakeSummary validation rejects malformed JSON
 """
 import json
-from unittest.mock import AsyncMock, patch, MagicMock
+from unittest.mock import AsyncMock, patch
 import pytest
 
 from schemas.schemas import IntakeSummary
 from services.ai_provider import (
-    AIProvider, primary_provider, groq_provider, cerebras_provider, fallback_provider,
-    _FALLBACK_CHAIN, _ROUTE_MAP,
+    primary_provider, groq_provider, cerebras_provider, fallback_provider,
 )
 from services.model_router import classify_complexity, get_route_for_complexity
 from services.gemini_client import GeminiClient
@@ -99,27 +98,38 @@ class TestParseIntake:
 # ---- Gemini structured output ----
 
 class TestGeminiClient:
-    def test_gemini_uses_response_schema(self):
-        """Gemini client must configure GenerationConfig with response_schema."""
-        with patch("services.gemini_client.genai") as mock_genai:
-            mock_model = MagicMock()
-            mock_genai.GenerativeModel.return_value = mock_model
-            mock_genai.GenerationConfig = MagicMock()
-
-            # We can't fully init (needs real API key), but we verify the call args
-            # by inspecting the GenerationConfig init call.
-            gemini = GeminiClient.__new__(GeminiClient)
-            gemini.model_name = "gemini-1.5-pro"
-            gemini.model = mock_model
-
-            # The GenerationConfig should have been called with response_schema
-            # (verified by reading source instead of instantiating)
-            from services.gemini_client import GeminiClient as GC
-            source = GC.__init__.__code__.co_filename
-            import inspect
-            source_lines = inspect.getsource(GC.__init__)
-            assert "response_schema" in source_lines, "Gemini client must use response_schema"
-            assert "response_mime_type" in source_lines
+    async def test_gemini_uses_response_schema(self, monkeypatch):
+        from core.config import settings
+        from services.gemini_client import genai
+        from google.genai import types
+        for key, value in {
+            "approved_intake_provider": "gemini", "approved_intake_model": "synthetic",
+            "gemini_model": "synthetic", "gemini_api_key": "fake",
+            "approved_intake_endpoint": "https://generativelanguage.googleapis.com",
+        }.items():
+            monkeypatch.setattr(settings, key, value)
+        with patch.object(genai, "Client") as factory:
+            client = GeminiClient()
+            generate = AsyncMock()
+            factory.return_value.aio.__aenter__.return_value.models.generate_content = generate
+            generate.return_value.text = json.dumps(dict(
+                chief_complaint="Synthetic", current_medications=[], allergies=[],
+                past_medical_history="", past_surgical_history="", family_history="",
+                social_history="", additional_notes="", completeness_score=75, missing_fields=[]))
+            assert (await client.parse_intake("synthetic")).completeness_score == 75
+            kwargs = generate.await_args.kwargs
+            assert kwargs["model"] == "synthetic"
+            assert isinstance(kwargs["config"], types.GenerateContentConfig)
+            assert kwargs["config"].response_schema is IntakeSummary
+            assert kwargs["config"].response_mime_type == "application/json"
+            generate.return_value.text = "invalid"
+            with pytest.raises(ValueError):
+                await client.parse_intake("synthetic")
+            monkeypatch.setattr(settings, "approved_intake_endpoint", "")
+            with pytest.raises(RuntimeError):
+                await client.parse_intake("synthetic")
+            assert not await client.health_check()
+            assert generate.await_count == 2
 
 
 # ---- IntakeSummary validation ----
