@@ -9,7 +9,7 @@ Verifies:
 """
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 import uuid
 
 import pytest
@@ -86,12 +86,10 @@ class TestWatchHealth:
     async def test_check_watch_health_returns_dict(self):
         """check_watch_health must return a dict with active, expiration, hours_remaining."""
         from models import GmailWatchState
-        from datetime import datetime, timezone, timedelta
-        import uuid as _uuid
+        from datetime import datetime, timezone
 
         async def check_watch_health(sess):
             """Inline implementation matching what we expect."""
-            from models import GmailWatchState
             result = await sess.execute(
                 __import__("sqlalchemy").select(GmailWatchState).limit(1)
             )

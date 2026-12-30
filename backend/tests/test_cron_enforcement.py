@@ -2,7 +2,6 @@
 
 These tests use mocked DB sessions to isolate the algorithm from the database layer.
 """
-import asyncio
 from datetime import datetime, timezone, timedelta, date
 from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
@@ -11,8 +10,7 @@ import pytest
 
 from models import Appointment, AppointmentStatus, Patient, ClinicSettings
 from cron_enforcement import (
-    _warning_48h, _reminder_24h, _purge_today, _today_in_clinic, _clinic_day_window,
-    _NON_PURGEABLE,
+    _warning_48h, _reminder_24h, _purge_today, _NON_PURGEABLE,
 )
 
 
@@ -75,7 +73,7 @@ class TestWarning48h:
     @pytest.mark.asyncio
     async def test_skipped_when_already_warned(self, mock_gmail_client):
         now = datetime.now(timezone.utc)
-        appt = _mk_appt(
+        _mk_appt(
             now + timedelta(hours=48),
             AppointmentStatus.PENDING_INTAKE,
             warning_sent=now - timedelta(hours=2),
@@ -89,7 +87,7 @@ class TestWarning48h:
     @pytest.mark.asyncio
     async def test_does_not_warn_compliant_appt(self, mock_gmail_client):
         now = datetime.now(timezone.utc)
-        appt = _mk_appt(now + timedelta(hours=48), AppointmentStatus.COMPLIANT)
+        _mk_appt(now + timedelta(hours=48), AppointmentStatus.COMPLIANT)
         sess = _mock_session([])  # COMPLIANT excluded by PENDING_INTAKE filter
 
         warned = await _warning_48h(sess, _mk_settings(), now)
@@ -100,7 +98,7 @@ class TestWarning48h:
         """Edge case: appointment at 47h59m or 48h01m is in the ±2h window (acceptable per design),
         but an appt 60h out must NOT be warned."""
         now = datetime.now(timezone.utc)
-        appt = _mk_appt(now + timedelta(hours=60))  # outside [+46h, +50h] window
+        _mk_appt(now + timedelta(hours=60))  # outside [+46h, +50h] window
         sess = _mock_session([])
 
         warned = await _warning_48h(sess, _mk_settings(), now)
@@ -129,7 +127,7 @@ class TestReminder24h:
     async def test_does_not_remind_pending_appt(self, mock_gmail_client):
         """Boundary test: a PENDING (non-compliant) appointment must NEVER receive the friendly reminder."""
         now = datetime.now(timezone.utc)
-        appt = _mk_appt(now + timedelta(hours=24), AppointmentStatus.PENDING_INTAKE)
+        _mk_appt(now + timedelta(hours=24), AppointmentStatus.PENDING_INTAKE)
         sess = _mock_session([])  # filtered out — PENDING not COMPLIANT
 
         reminded = await _reminder_24h(sess, _mk_settings(), now)
@@ -139,7 +137,7 @@ class TestReminder24h:
     @pytest.mark.asyncio
     async def test_does_not_remind_warned_appt(self, mock_gmail_client):
         now = datetime.now(timezone.utc)
-        appt = _mk_appt(now + timedelta(hours=24), AppointmentStatus.WARNED)
+        _mk_appt(now + timedelta(hours=24), AppointmentStatus.WARNED)
         sess = _mock_session([])
 
         reminded = await _reminder_24h(sess, _mk_settings(), now)
@@ -148,7 +146,7 @@ class TestReminder24h:
     @pytest.mark.asyncio
     async def test_skipped_when_already_reminded(self, mock_gmail_client):
         now = datetime.now(timezone.utc)
-        appt = _mk_appt(
+        _mk_appt(
             now + timedelta(hours=24),
             AppointmentStatus.COMPLIANT,
             reminder_sent=now - timedelta(hours=2),
@@ -186,17 +184,15 @@ class TestPurgeToday:
         arq_pool = AsyncMock()
 
         purge = await _purge_today(sess, _mk_settings(dry_run=False), today, arq_pool)
-        assert purge["would_cancel"] == 0
-        assert purge["cancelled"] == 1
-        arq_pool.enqueue_job.assert_called_once_with(
-            "cancel_appointment_via_calendly", appointment_id=str(appt.id)
-        )
+        assert purge["cancelled"] == 0
+        assert purge["review_count"] == 1
+        arq_pool.enqueue_job.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_does_not_purge_compliant_today(self, mock_gmail_client, mock_calendly_client):
         """Critical race-fix test: a COMPLIANT appointment must NOT be purged even if it's today."""
         today = date.today()
-        appt = _mk_appt(datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=10),
+        _mk_appt(datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=10),
                         AppointmentStatus.COMPLIANT)
         sess = _mock_session([])  # COMPLIANT excluded by PENDING/WARNED filter
         arq_pool = AsyncMock()
@@ -209,7 +205,7 @@ class TestPurgeToday:
     async def test_does_not_purge_needs_manual_review(self, mock_gmail_client, mock_calendly_client):
         """NEEDS_MANUAL_REVIEW appointments must NOT be silently auto-cancelled — doctor review required."""
         today = date.today()
-        appt = _mk_appt(datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=10),
+        _mk_appt(datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=10),
                         AppointmentStatus.NEEDS_MANUAL_REVIEW)
         sess = _mock_session([])  # excluded by status filter
         arq_pool = AsyncMock()
@@ -220,7 +216,7 @@ class TestPurgeToday:
 
     @pytest.mark.asyncio
     async def test_purge_warned_appts_today(self, mock_gmail_client, mock_calendly_client):
-        """A WARNED appointment (warned 48h ago but still non-compliant) MUST be purged today."""
+        """Warnings can only prompt staff review."""
         today = date.today()
         appt = _mk_appt(datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=10),
                         AppointmentStatus.WARNED)
@@ -228,7 +224,9 @@ class TestPurgeToday:
         arq_pool = AsyncMock()
 
         purge = await _purge_today(sess, _mk_settings(dry_run=False), today, arq_pool)
-        assert purge["cancelled"] == 1
+        assert purge["cancelled"] == 0
+        assert purge["review_count"] == 1
+        arq_pool.enqueue_job.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_live_mode_with_no_arq_pool_skips_not_silently_drops(self, mock_gmail_client):

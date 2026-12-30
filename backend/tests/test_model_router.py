@@ -7,7 +7,6 @@ Verifies:
   - Static fallback chain is preserved
   - Unconfigured providers are skipped
 """
-import json
 from unittest.mock import AsyncMock, patch
 import pytest
 

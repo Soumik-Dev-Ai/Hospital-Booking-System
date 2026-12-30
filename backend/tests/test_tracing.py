@@ -1,15 +1,11 @@
 """Tests for the tracing utility."""
 
-import pytest
-import contextvars
 from utils.tracing import (
     set_trace_id,
     get_trace_id,
     generate_trace_id,
     TraceContextManager,
     trace_log,
-    trace_warning,
-    trace_error,
     _trace_id,
 )
 
@@ -35,13 +31,13 @@ class TestTraceContextManager:
     def test_context_manager_sets_trace_id(self):
         # Start from a clean state
         _trace_id.set("")
-        with TraceContextManager("test-trace-123") as ctx:
+        with TraceContextManager("test-trace-123"):
             assert get_trace_id() == "test-trace-123"
         # Should be reset after context exits
         assert get_trace_id() == ""
 
     def test_context_manager_generates_trace_id(self):
-        with TraceContextManager() as ctx:
+        with TraceContextManager():
             assert get_trace_id() != ""
 
     def test_nested_contexts(self):

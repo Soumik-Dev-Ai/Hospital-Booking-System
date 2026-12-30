@@ -5,9 +5,6 @@ alphanumeric). Inbound replies are parsed to disambiguate which appointment a
 reply belongs to (especially important when a patient has multiple pending
 appointments).
 """
-import re
-import uuid
-from unittest.mock import MagicMock
 
 import pytest
 

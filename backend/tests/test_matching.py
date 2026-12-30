@@ -1,6 +1,5 @@
 """Tests for the fuzzy matching utility."""
 
-import pytest
 from utils.matching import (
     levenshtein_distance,
     fuzzy_match_patient,

@@ -1,5 +1,4 @@
 """api/admin.py — Admin-scoped routes (role == "admin")."""
-import asyncio
 import uuid
 import time
 from datetime import datetime, timezone, timedelta
@@ -8,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, text
 
+from api.worklist import staff_worklist
 from core.database import get_db, engine
 from core.security import require_admin, hash_password_async, is_master_account
 from core.config import settings
@@ -25,6 +25,7 @@ from schemas.schemas import (
 )
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+router.get("/worklist")(staff_worklist)
 logger = get_logger("api.admin")
 
 _health_cache_value: SystemHealthOut | None = None
@@ -282,6 +283,8 @@ async def _build_system_health(db: AsyncSession) -> SystemHealthOut:
     # Criterion 6: include in-memory HTTP metrics in system-health.
     from core.metrics import metrics
     http_summary = metrics.summary()
+    http_summary["total_requests"] = http_summary["counters"].get("http.requests.total", 0)
+    http_summary["avg_latency_ms"] = http_summary["histograms"].get("http.request.duration", {}).get("avg_ms", 0)
 
     cron_result = await db.execute(
         select(DailyBriefing).order_by(DailyBriefing.created_at.desc()).limit(5)

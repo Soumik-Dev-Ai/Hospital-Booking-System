@@ -6,7 +6,6 @@ from database.schemas import (
     PatientCreate,
     ServiceRecordCreate,
     InlineUploadRequest,
-    CompliancePatient,
 )
 
 

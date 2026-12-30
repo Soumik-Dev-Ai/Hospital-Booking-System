@@ -16,13 +16,13 @@ import uuid
 from datetime import datetime, timezone, timedelta, date
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import Query, APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import selectinload, joinedload
 
 from api.lives import broadcast_event
 from core.database import get_db
@@ -41,23 +41,23 @@ from core.config import settings
 from models import (
     Patient, Appointment, IntakeSubmission, Prescription,
     PatientMagicToken, MagicTokenState, AuditLog, ActorType,
-    Checklist, ChecklistItem, ClinicalService, Doctor, ServiceRecord,
-    ServiceRecordStatus, StaffUser, TimeSlot, generate_ref_code, AppointmentStatus,
+    Checklist, ChecklistItem, ServiceRecord,
+    ServiceRecordStatus, StaffUser, generate_ref_code, AppointmentStatus,
 )
-from pipeline.notifications import send_intake_request_email
+from models.models import BookingAction
+from services import scheduling
+from services.booking_delivery import deliver, retry_due
 from services.calendar_client import calendar_client
 from schemas.schemas import (
     PatientOut, PatientLoginRequest, PatientTokenResponse,
     PatientMagicLinkRequest, PatientMagicVerifyRequest, MagicLinkSentResponse,
-    AppointmentDoctorOut, DoctorOut,
+    DoctorOut,
     IntakeSummaryOut,
     PrescriptionOutWithDoctor,
     PatientAppointmentOut,
     PatientRescheduleRequest,
     ServiceRecordOut,
-    ChecklistOut, ChecklistItemOut,
-    ChecklistSubmitRequest, ChecklistCreateRequest,
-    PatientRegisterRequest, PatientBookAppointmentRequest,
+    ChecklistOut, ChecklistSubmitRequest, PatientRegisterRequest, PatientBookAppointmentRequest,
 )
 
 router = APIRouter(prefix="/api/patient", tags=["patient"])
@@ -318,6 +318,85 @@ async def get_me(
     return PatientOut.model_validate(patient)
 
 
+PAGE = 20
+
+
+async def _visits(db, person, query):
+    # Only fetch identifiers for the overview. Clinical details are audited on disclosure.
+    rows = (await db.execute(query.options(
+        joinedload(Appointment.doctor), joinedload(Appointment.clinical_service),
+        selectinload(Appointment.prescriptions).load_only(Prescription.id)
+    ))).scalars().all()
+    if not rows:
+        return []
+    records = dict((await db.execute(select(ServiceRecord.appointment_id, ServiceRecord.id).where(
+        ServiceRecord.patient_id == person.id, ServiceRecord.appointment_id.in_([r.id for r in rows])
+    ))).all())
+    return [_apt_to_patient_out(row, person, record_id=records.get(row.id)) for row in rows]
+
+
+async def _history(db, person, page):
+    rows = await _visits(db, person, select(Appointment).where(
+        Appointment.patient_id == person.id, Appointment.status.in_(scheduling.CLOSED)
+    ).order_by(Appointment.scheduled_at.desc(), Appointment.id).offset(page*PAGE).limit(PAGE+1))
+    return {"items":rows[:PAGE], "more":len(rows)>PAGE}
+
+
+@router.get("/overview")
+async def overview(db: AsyncSession = Depends(get_db), patient_email: str = Depends(get_current_patient)):
+    person = await _get_own_patient(db, patient_email)
+    upcoming = await _visits(db, person, select(Appointment).where(
+        Appointment.patient_id == person.id, Appointment.status.notin_(scheduling.CLOSED)
+    ).order_by(Appointment.scheduled_at, Appointment.id))
+    past = await _history(db, person, 0)
+    count = await db.scalar(select(func.count(Prescription.id)).join(Appointment).where(
+        Appointment.patient_id == person.id))
+    return {"upcoming":upcoming, "history":past["items"], "more":past["more"], "prescription_count":count}
+
+
+@router.get("/history")
+async def history(page: int = Query(0, ge=0), db: AsyncSession = Depends(get_db),
+                  patient_email: str = Depends(get_current_patient)):
+    return await _history(db, await _get_own_patient(db, patient_email), page)
+
+
+@router.get("/prescriptions")
+async def prescriptions(page: int = Query(0, ge=0), db: AsyncSession = Depends(get_db),
+                        patient_email: str = Depends(get_current_patient), focus: uuid.UUID | None = None):
+    person = await _get_own_patient(db, patient_email)
+    rows = (await db.scalars(select(Prescription).join(Appointment).where(
+        Appointment.patient_id == person.id).options(joinedload(Prescription.doctor))
+        .order_by(*([(Prescription.id == focus).desc()] if focus else []),
+                  Prescription.created_at.desc(), Prescription.id).offset(page*PAGE).limit(PAGE+1))).all()
+    items = [PrescriptionOutWithDoctor.model_validate(row) for row in rows[:PAGE]]
+    if items:
+        db.add(AuditLog(actor_type=ActorType.PATIENT, action="READ_PRESCRIPTION_PAGE",
+                        entity_type="Patient", entity_id=person.id,
+                        details={"prescription_ids":[str(i.id) for i in items]}))
+        await db.commit()
+    return {"items":items, "more":len(rows)>PAGE}
+
+
+@router.get("/records")
+async def record_page(page: int = Query(0, ge=0), db: AsyncSession = Depends(get_db),
+                      patient_email: str = Depends(get_current_patient), focus: uuid.UUID | None = None):
+    person = await _get_own_patient(db, patient_email)
+    records = select(ServiceRecord).filter_by(patient_id=person.id)
+    if focus:
+        records = records.order_by((ServiceRecord.id == focus).desc())
+    rows = (await db.scalars(records.order_by(ServiceRecord.created_at.desc(), ServiceRecord.id)
+                             .offset(page * PAGE).limit(PAGE + 1))).all()
+    submitted = (await db.scalars(select(Checklist).options(selectinload(Checklist.items))
+        .filter_by(patient_id=person.id, submitted=True)
+        .order_by(Checklist.submitted_at.desc(), Checklist.id)
+        .offset(page * PAGE).limit(PAGE + 1))).all()
+    return {
+        "items": [ServiceRecordOut.model_validate(r) for r in rows[:PAGE]],
+        "checklists": [ChecklistOut.model_validate(c) for c in submitted[:PAGE]],
+        "more": len(rows) > PAGE or len(submitted) > PAGE,
+    }
+
+
 @router.get("/appointments", response_model=list[PatientAppointmentOut])
 async def list_my_appointments(
     db: AsyncSession = Depends(get_db),
@@ -485,11 +564,18 @@ def _apt_to_patient_out(
         duration = "30 min"
         location = "Diagnostics Wing · Level 2"
 
+    if apt.ends_at:
+        duration = f"{int((scheduling.utc(apt.ends_at) - sched).total_seconds() / 60)} min"
     rxs = getattr(apt, "prescriptions", None) or []
     prescription_id = rxs[0].id if rxs else None
 
     return PatientAppointmentOut(
+        intake_state=apt.intake_state,
         id=apt.id,
+        doctor_id=apt.doctor_id,
+        clinical_service_id=apt.clinical_service_id,
+        scheduled_at=sched,
+        clinic_timezone=settings.clinic_timezone,
         kind=kind,
         title=title,
         provider=provider,
@@ -542,7 +628,7 @@ async def register_patient(body: PatientRegisterRequest, db: AsyncSession = Depe
 
 # ── Appointment Booking, Reschedule & Cancel ──────────────────
 
-_CANCELLED_STATES = {AppointmentStatus.AUTO_CANCELLED, AppointmentStatus.CANCELLED_BY_PATIENT}
+_CANCELLED_STATES = scheduling.CANCELLED
 
 
 def _parse_clinic_slot_to_utc(scheduled_date: date, time_slot: str) -> tuple[datetime, datetime.time]:
@@ -557,50 +643,17 @@ def _parse_clinic_slot_to_utc(scheduled_date: date, time_slot: str) -> tuple[dat
     return local_dt.astimezone(timezone.utc), parsed_time
 
 
-async def _lock_and_claim_slot(
-    db: AsyncSession,
-    doctor_id: uuid.UUID,
-    scheduled_date: date,
-    slot_time: datetime.time,
-    scheduled_utc: datetime,
-    *,
-    exclude_appointment_id: uuid.UUID | None = None,
-) -> TimeSlot | None:
-    doc = (
-        await db.execute(
-            select(Doctor).where(Doctor.id == doctor_id, Doctor.is_active.is_(True)).with_for_update()
-        )
-    ).scalar_one_or_none()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Doctor not found or inactive")
-
-    ts = (
-        await db.execute(
-            select(TimeSlot)
-            .where(
-                TimeSlot.doctor_id == doctor_id,
-                TimeSlot.date == scheduled_date,
-                TimeSlot.start_time == slot_time,
-            )
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if ts and ts.is_booked:
-        raise HTTPException(status_code=409, detail="Selected time slot is already booked")
-
-    conflict_q = select(Appointment.id).where(
-        Appointment.doctor_id == doctor_id,
-        Appointment.scheduled_at == scheduled_utc,
-        Appointment.status.notin_(list(_CANCELLED_STATES)),
-    )
-    if exclude_appointment_id is not None:
-        conflict_q = conflict_q.where(Appointment.id != exclude_appointment_id)
-    if (await db.execute(conflict_q)).scalar_one_or_none():
-        raise HTTPException(status_code=409, detail="Selected time slot is already booked")
-
-    if ts:
-        ts.is_booked = True
-    return ts
+async def _replay(db, patient, body, signature):
+    existing = await db.scalar(select(Appointment).where(
+        Appointment.patient_id == patient.id, Appointment.request_id == body.request_id
+    ).options(selectinload(Appointment.doctor), selectinload(Appointment.clinical_service),
+              selectinload(Appointment.prescriptions)))
+    if existing is None:
+        return None
+    if existing.booking_signature != signature:
+        raise HTTPException(409, "Booking request ID already used for another selection")
+    record = await db.scalar(select(ServiceRecord.id).where(ServiceRecord.appointment_id == existing.id))
+    return _apt_to_patient_out(existing, patient, record_id=record)
 
 
 @router.post("/appointments", response_model=PatientAppointmentOut, status_code=201)
@@ -614,40 +667,30 @@ async def book_appointment(
     if body.doctor_id is None and body.clinical_service_id is None:
         raise HTTPException(status_code=400, detail="Either doctor_id or clinical_service_id is required")
 
+    signature = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+    await db.scalar(select(Patient.id).where(Patient.id == patient.id).with_for_update())
+    if body.request_id:
+        replay = await _replay(db, patient, body, signature)
+        if replay:
+            return replay
     scheduled_dt, slot_time = _parse_clinic_slot_to_utc(body.scheduled_date, body.time_slot)
+    svc = await scheduling.service_for(db, body.clinical_service_id, lock=True)
+    claimed_slot, ends_at = await scheduling.claim(
+        db, patient.id, body.scheduled_date, slot_time, body.doctor_id, svc, body.slot_id)
+    resolved_doc_id = claimed_slot.doctor_id
 
-    svc = None
-    resolved_doc_id = body.doctor_id
-    if body.clinical_service_id is not None:
-        svc = (
-            await db.execute(
-                select(ClinicalService)
-                .options(selectinload(ClinicalService.doctors))
-                .where(ClinicalService.id == body.clinical_service_id, ClinicalService.is_active.is_(True))
-            )
-        ).scalar_one_or_none()
-        if not svc:
-            raise HTTPException(status_code=404, detail="Clinical service not found or inactive")
-        if resolved_doc_id is None and svc.doctors:
-            resolved_doc_id = svc.doctors[0].id
-        elif resolved_doc_id is not None and svc.doctors:
-            if resolved_doc_id not in {d.id for d in svc.doctors}:
-                raise HTTPException(status_code=400, detail="Selected doctor does not perform this service")
-
-    claimed_slot: TimeSlot | None = None
-    if resolved_doc_id is not None:
-        claimed_slot = await _lock_and_claim_slot(
-            db, resolved_doc_id, body.scheduled_date, slot_time, scheduled_dt,
-        )
-
-    service_kind = "service" if svc is not None else (body.service_type or "consult")
+    service_kind = "service" if svc is not None else "consult"
     apt = Appointment(
         id=uuid.uuid4(),
         patient_id=patient.id,
         doctor_id=resolved_doc_id,
         clinical_service_id=svc.id if svc else None,
         service_type=service_kind,
-        time_slot_id=claimed_slot.id if claimed_slot else None,
+        time_slot_id=claimed_slot.id,
+        ends_at=ends_at,
+        resource_key=scheduling.resource(svc),
+        request_id=body.request_id,
+        booking_signature=signature,
         scheduled_at=scheduled_dt,
         status=AppointmentStatus.PENDING_INTAKE,
         ref_code=generate_ref_code(),
@@ -684,10 +727,14 @@ async def book_appointment(
         doctor_id=resolved_doc_id,
         title="Pre-Visit Clinical Intake",
         assigned_for=svc.name if svc else "Consultation Preparation",
+        relative_deadline=True,
         due_date=scheduled_dt - timedelta(hours=24),
         submitted=False,
     )
     db.add(intake_cl)
+    db.add(BookingAction(appointment_id=apt.id, kind="intake"))
+    if calendar_client.configured:
+        db.add(BookingAction(appointment_id=apt.id, kind="calendar"))
     await db.flush()
     for pos, (label, req, ph) in enumerate([
         ("Chief complaint / reason for visit", True, "Describe primary symptoms or goals"),
@@ -736,17 +783,8 @@ async def book_appointment(
     ).scalar_one()
 
     if calendar_client.configured:
-        gcal_ref = await calendar_client.create_event(
-            summary=f"Aurelis · {svc.name if svc else (loaded_apt.doctor.full_name if loaded_apt.doctor else 'Consultation')}",
-            start_dt=scheduled_dt,
-            description=f"Ref: {loaded_apt.ref_code}",
-            attendee_emails=[patient.email],
-        )
-        if gcal_ref:
-            loaded_apt.calendly_event_uuid = gcal_ref
-            await db.commit()
-
-    background_tasks.add_task(send_intake_request_email, {}, str(apt.id), "")
+        await deliver(db, apt.id)
+    background_tasks.add_task(retry_due)
     await broadcast_event(
         "appointment.created",
         {
@@ -789,34 +827,9 @@ async def cancel_my_appointment(
     if apt.status in _CANCELLED_STATES:
         raise HTTPException(status_code=409, detail="Appointment is already cancelled")
 
-    if apt.time_slot_id:
-        ts = (
-            await db.execute(select(TimeSlot).where(TimeSlot.id == apt.time_slot_id).with_for_update())
-        ).scalar_one_or_none()
-        if ts:
-            ts.is_booked = False
-        apt.time_slot_id = None
-
-    rec = (
-        await db.execute(select(ServiceRecord).where(ServiceRecord.appointment_id == apt.id))
-    ).scalar_one_or_none()
-    if rec:
-        rec.status = ServiceRecordStatus.CANCELLED
-
-    apt.status = AppointmentStatus.CANCELLED_BY_PATIENT
-    apt.updated_at = datetime.now(timezone.utc)
-    db.add(AuditLog(
-        id=uuid.uuid4(),
-        actor_type=ActorType.PATIENT,
-        action="CANCEL_APPOINTMENT",
-        entity_type="Appointment",
-        entity_id=apt.id,
-        details={"by": patient_email},
-    ))
+    rec = await scheduling.cancel(db, apt, ActorType.PATIENT, patient_email)
     await db.commit()
-
-    if apt.calendly_event_uuid and apt.calendly_event_uuid.startswith("gcal:"):
-        await calendar_client.delete_event(apt.calendly_event_uuid)
+    await deliver(db, apt.id)
 
     await broadcast_event(
         "appointment.cancelled",
@@ -858,21 +871,22 @@ async def reschedule_my_appointment(
 
     scheduled_dt, slot_time = _parse_clinic_slot_to_utc(body.scheduled_date, body.time_slot)
 
-    if apt.time_slot_id:
-        old_ts = (
-            await db.execute(select(TimeSlot).where(TimeSlot.id == apt.time_slot_id).with_for_update())
-        ).scalar_one_or_none()
-        if old_ts:
-            old_ts.is_booked = False
-        apt.time_slot_id = None
-
-    if apt.doctor_id:
-        new_ts = await _lock_and_claim_slot(
-            db, apt.doctor_id, body.scheduled_date, slot_time, scheduled_dt,
-            exclude_appointment_id=apt.id,
-        )
-        if new_ts:
-            apt.time_slot_id = new_ts.id
+    if not apt.calendly_event_uuid.startswith(("portal-", "gcal:")):
+        raise HTTPException(409, "Please reschedule this visit through its original calendar provider")
+    await db.scalar(select(Patient.id).where(Patient.id == patient.id).with_for_update())
+    svc = await scheduling.service_for(db, apt.clinical_service_id, lock=True)
+    new_slot, end = await scheduling.claim(db, patient.id, body.scheduled_date, slot_time,
+                                           apt.doctor_id, svc, body.slot_id, exclude=apt.id)
+    await scheduling.release(db, apt)
+    apt.time_slot_id = new_slot.id
+    apt.ends_at = end
+    apt.resource_key = scheduling.resource(svc)
+    await db.execute(update(Checklist).where(
+        Checklist.appointment_id == apt.id, Checklist.relative_deadline.is_(True),
+        Checklist.submitted.is_(False)
+    ).values(due_date=scheduled_dt - timedelta(hours=24)))
+    if calendar_client.configured or apt.calendly_event_uuid.startswith("gcal:"):
+        db.add(BookingAction(appointment_id=apt.id, kind="calendar"))
 
     apt.scheduled_at = scheduled_dt
     apt.warning_sent_at = None
@@ -881,6 +895,11 @@ async def reschedule_my_appointment(
         apt.status = AppointmentStatus.PENDING_INTAKE
     apt.updated_at = datetime.now(timezone.utc)
 
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Slot no longer available")
     rec = (
         await db.execute(select(ServiceRecord).where(ServiceRecord.appointment_id == apt.id))
     ).scalar_one_or_none()
@@ -902,8 +921,7 @@ async def reschedule_my_appointment(
         await db.rollback()
         raise HTTPException(status_code=409, detail="Selected time slot is already booked")
 
-    if apt.calendly_event_uuid and apt.calendly_event_uuid.startswith("gcal:"):
-        await calendar_client.patch_event(apt.calendly_event_uuid, start_dt=scheduled_dt)
+    await deliver(db, apt.id)
 
     await broadcast_event(
         "appointment.updated",
@@ -926,12 +944,16 @@ async def reschedule_my_appointment(
 async def list_my_checklists(
     db: AsyncSession = Depends(get_db),
     patient_email: str = Depends(get_current_patient),
+    actionable: bool = False,
 ):
     patient = await _get_own_patient(db, patient_email)
     result = await db.execute(
         select(Checklist)
         .options(selectinload(Checklist.items))
-        .where(Checklist.patient_id == patient.id)
+        .where(Checklist.patient_id == patient.id,
+               Checklist.appointment_id.is_(None) | Checklist.submitted.is_(True) |
+               Checklist.appointment.has(Appointment.status.notin_(scheduling.CLOSED)))
+        .where(Checklist.submitted.is_(False) if actionable else True)
         .order_by(Checklist.due_date.desc().nullslast())
     )
     return [ChecklistOut.model_validate(cl) for cl in result.scalars().all()]
@@ -945,55 +967,56 @@ async def submit_checklist(
     patient_email: str = Depends(get_current_patient),
 ):
     patient = await _get_own_patient(db, patient_email)
-    checklist = (
-        await db.execute(
-            select(Checklist)
-            .options(selectinload(Checklist.items))
-            .where(Checklist.id == checklist_id)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if not checklist:
+    # Match rescheduling's lock order. Recheck the link under the checklist lock.
+    link = (await db.execute(select(Checklist.patient_id, Checklist.appointment_id)
+                            .where(Checklist.id == checklist_id))).one_or_none()
+    if not link:
         raise HTTPException(status_code=404, detail="Checklist not found")
-    if checklist.patient_id != patient.id:
+    if link.patient_id != patient.id:
         raise HTTPException(status_code=403, detail="Forbidden")
-    if checklist.submitted:
-        raise HTTPException(status_code=409, detail="Checklist already submitted")
+    apt = None
+    if link.appointment_id:
+        apt = await db.scalar(select(Appointment).where(
+            Appointment.id == link.appointment_id, Appointment.patient_id == patient.id
+        ).execution_options(populate_existing=True).with_for_update())
+        if not apt or apt.status in scheduling.CLOSED:
+            raise HTTPException(409, "This appointment is closed")
+    checklist = await db.scalar(select(Checklist).options(selectinload(Checklist.items)).where(
+        Checklist.id == checklist_id, Checklist.patient_id == patient.id,
+        Checklist.appointment_id == link.appointment_id,
+    ).execution_options(populate_existing=True).with_for_update())
+    if not checklist or checklist.submitted:
+        raise HTTPException(status_code=409, detail="Checklist changed or already submitted")
 
     by_id = {str(item.id): item for item in checklist.items}
-    by_label = {item.label.strip().lower(): item for item in checklist.items}
-
+    answers = {}
     for entry in body.items:
-        target = None
-        if entry.get("id") is not None:
-            target = by_id.get(str(entry["id"]))
-        if target is None and entry.get("label"):
-            target = by_label.get(str(entry["label"]).strip().lower())
-        if target is not None:
-            done_flag = entry.get("done")
-            target.done = bool(done_flag) if done_flag is not None else True
-            if "value" in entry:
-                target.value = entry.get("value")
-
-    missing_req = [item.label for item in checklist.items if item.required and not item.done]
-    if missing_req:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Required checklist items incomplete: {', '.join(missing_req)}",
-        )
+        key = str(entry.get("id"))
+        if key not in by_id or key in answers:
+            raise HTTPException(400, "Invalid or repeated checklist item")
+        value = entry.get("value", "")
+        done = entry.get("done", False)
+        if not isinstance(value, str) or not isinstance(done, bool):
+            raise HTTPException(400, "Invalid answer")
+        answers[key] = (done, value.strip())
+    for key, item in by_id.items():
+        done, value = answers.get(key, (False, ""))
+        if item.required and (not done or not value):
+            raise HTTPException(400, f"Answer required: {item.label}")
+    for key, (done, value) in answers.items():
+        by_id[key].done, by_id[key].value = done, value
 
     now = datetime.now(timezone.utc)
     checklist.submitted = True
     checklist.submitted_at = now
 
     linked_doc_id = checklist.doctor_id
-    if checklist.appointment_id:
-        apt = (
-            await db.execute(
-                select(Appointment).where(Appointment.id == checklist.appointment_id).with_for_update()
-            )
-        ).scalar_one_or_none()
-        if apt and apt.status in (AppointmentStatus.PENDING_INTAKE, AppointmentStatus.WARNED):
+    if apt:
+        await db.flush()
+        outstanding = await db.scalar(select(Checklist.id).where(
+            Checklist.appointment_id == apt.id, Checklist.submitted.is_(False)).limit(1))
+        if not outstanding and apt.status in (AppointmentStatus.PENDING_INTAKE, AppointmentStatus.WARNED):
+            apt.intake_state = "complete"
             apt.status = AppointmentStatus.COMPLIANT
             apt.updated_at = now
             linked_doc_id = apt.doctor_id

@@ -1,66 +1,43 @@
-from config.settings import settings
 """API routes for Alder & Sage clinic backend."""
+
+from config.settings import settings
+import asyncio
+from functools import wraps
+import os
+import httpx
+from fastapi.responses import RedirectResponse
+import uuid
+from urllib.parse import quote
+from sqlalchemy.exc import IntegrityError
+from models import Patient, StaffUser, StaffRole, Doctor as CoreDoctor
+from core.security import create_patient_access_token, create_staff_access_token, hash_password
 
 import json
 import logging
 import secrets
 from typing import List, Optional
-from urllib.parse import quote
-from utils.file_validator import validate_and_save
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from database.models import (
-    Appointment,
-    AppointmentStatus,
-    Checklist,
-    ChecklistItem,
-    ClinicalService,
-    Doctor,
-    ServiceRecord,
-    ServiceRecordStatus,
-    ServiceType,
-    TimeSlot,
-    User,
-    UserRole,
-)
+from models import Doctor, Appointment, ClinicalService
+from schemas.schemas import LoginRequest, ClinicalServiceOut
+from core.security import require_admin
 from database.schemas import (
-    AppointmentCreate,
-    AppointmentResponse,
-    ChecklistCreateRequest,
-    ChecklistSubmitRequest,
-    ClinicalServiceOut,
     CompliancePatient,
     ComplianceResponse,
     DoctorPublicOut,
-    DoctorResponse,
     FreeSlotRequest,
-    InlineUploadRequest,
-    InlineUploadResponse,
-    PatientAppointmentOut,
-    PatientRegisterRequest,
-    ServiceRecordCreate,
-    ServiceRecordResponse,
     TimeSlotResponse,
     WorkloadDoctor,
     WorkloadResponse,
 )
-from database import get_db
-from .auth import (
-    get_current_user,
-    require_role,
-    security,
-    login as auth_login,
-    forgot_password as auth_forgot_password,
-    logout as auth_logout,
-)
-from utils.tracing import get_trace_id
+from core.database import get_db
+from .auth import security, logout as auth_logout
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -70,17 +47,17 @@ router = APIRouter()
 # Auth
 # ---------------------------------------------------------------------------
 
+@router.post("/auth/login", response_model=dict, deprecated=True)
 @router.post("/auth/staff/login", response_model=dict)
 async def staff_login_endpoint(
-    body: dict,
+    body: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ):
     """POST /api/v1/auth/staff/login — unified StaffUser login (doctor / admin)."""
     from models import StaffUser
     from core.security import create_staff_access_token, verify_password_async
-    from schemas.schemas import LoginRequest
 
-    schema = LoginRequest(**body)
+    schema = body
     norm_email = schema.email.strip().lower()
     staff = (
         await db.execute(select(StaffUser).where(func.lower(StaffUser.email) == norm_email))
@@ -105,57 +82,9 @@ async def staff_login_endpoint(
     }
 
 
-@router.post("/auth/login", response_model=dict)
-async def login_endpoint(
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-):
-    """POST /api/v1/auth/login — StaffUser auth first, falling back to legacy User table."""
-    from models import StaffUser
-    from core.security import create_staff_access_token, verify_password_async
-    from database.schemas import LoginRequest
-
-    schema = LoginRequest(**body)
-    norm_email = schema.email.strip().lower()
-    try:
-        staff = (
-            await db.execute(select(StaffUser).where(func.lower(StaffUser.email) == norm_email))
-        ).scalar_one_or_none()
-    except Exception:
-        staff = None
-
-    if staff is not None:
-        if not await verify_password_async(schema.password, staff.password_hash):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
-        role_slug = staff.role.value.lower()
-        token = create_staff_access_token(
-            subject=staff.email,
-            role=role_slug,
-            doctor_id=str(staff.doctor_id) if staff.doctor_id else None,
-        )
-        return {
-            "access_token": token,
-            "token_type": "bearer",
-            "role": role_slug,
-            "user_id": str(staff.id),
-            "doctor_id": str(staff.doctor_id) if staff.doctor_id else None,
-            "full_name": staff.full_name,
-            "email": staff.email,
-        }
-
-    result = await auth_login(schema, db)
-    return result.model_dump()
-
-
-@router.post("/auth/forgot-password", response_model=dict)
-async def forgot_password_endpoint(
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-):
-    """POST /api/v1/auth/forgot-password — magic link stub."""
-    email = body.get("email", "")
-    result = await auth_forgot_password(email, db)
-    return result
+@router.post("/auth/forgot-password", deprecated=True, status_code=410)
+async def forgot_password_endpoint():
+    raise HTTPException(410, "Legacy recovery is retired. Contact the service desk.")
 
 
 @router.post("/auth/logout", response_model=dict)
@@ -172,75 +101,69 @@ async def logout_endpoint(
 # Public
 # ---------------------------------------------------------------------------
 
+def _share_public_read(load):
+    """Only for public, unfiltered catalogues. Never retain a completed read."""
+    @wraps(load)
+    async def shared(request: Request, db: AsyncSession):
+        if not hasattr(request.app.state, "public_reads"):
+            request.app.state.public_reads = {}
+        pending = request.app.state.public_reads
+        loop = asyncio.get_running_loop()
+        key = (loop, db.bind, load)
+        if key in pending:
+            return await asyncio.shield(pending[key])
+        future = pending[key] = loop.create_future()
+        try:
+            rows = await load(request=request, db=db)
+            future.set_result(rows)
+            return rows
+        except asyncio.CancelledError:
+            future.set_exception(HTTPException(503, "Catalogue refresh interrupted"))
+            future.exception()  # May have no followers.
+            raise
+        except Exception as exc:
+            future.set_exception(exc)
+            future.exception()
+            raise
+        finally:
+            pending.pop(key, None)
+
+    shared.lazy_checkout = True
+    return shared
+
+
 @router.get("/public/doctors")
-async def list_public_doctors(db: AsyncSession = Depends(get_db)):
-    from models import Doctor as CoreDoctor
-    from database.models import Doctor as DBDoctor
-    from database.schemas import DoctorPublicOut
-
-    try:
-        core_docs = (
-            await db.execute(select(CoreDoctor).where(CoreDoctor.is_active.is_(True)).order_by(CoreDoctor.full_name))
-        ).scalars().all()
-        if core_docs:
-            return [
-                DoctorPublicOut(
-                    id=d.id,
-                    full_name=d.full_name,
-                    specialty=d.specialty,
-                    bio=d.bio,
-                    price_per_visit=d.price_per_visit,
-                    is_active=d.is_active,
-                )
-                for d in core_docs
-            ]
-    except Exception:
-        pass
-
+@_share_public_read
+async def list_public_doctors(request: Request, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
-        select(DBDoctor)
-        .options(selectinload(DBDoctor.user))
-        .where(DBDoctor.is_active.is_(True))
+        select(Doctor).where(Doctor.is_active.is_(True)).order_by(Doctor.full_name, Doctor.id)
     )
-    doctors = result.scalars().all()
     return [
-        DoctorPublicOut(
-            id=d.id,
-            full_name=d.user.full_name if d.user else "Unknown",
-            specialty=d.specialization,
-            bio=None,
-            price_per_visit=None,
-            is_active=d.is_active,
-        )
-        for d in doctors
+        DoctorPublicOut(id=d.id, full_name=d.full_name, specialty=d.specialty,
+                        bio=d.bio, price_per_visit=d.price_per_visit, is_active=d.is_active)
+        for d in result.scalars()
     ]
 
 
 @router.get("/public/services")
-async def list_public_services(db: AsyncSession = Depends(get_db)):
-    from models import ClinicalService as CoreClinicalService
-    from schemas.schemas import ClinicalServiceOut as CoreClinicalServiceOut
-    from database.models import ClinicalService as LegacyClinicalService
-    from database.schemas import ClinicalServiceOut as LegacyClinicalServiceOut
-
-    try:
-        rows = (
-            await db.execute(
-                select(CoreClinicalService)
-                .where(CoreClinicalService.is_active.is_(True))
-                .order_by(CoreClinicalService.department, CoreClinicalService.name)
-            )
-        ).scalars().all()
-        if rows:
-            return [CoreClinicalServiceOut.model_validate(s) for s in rows]
-    except Exception:
-        pass
-
+@_share_public_read
+async def list_public_services(request: Request, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
-        select(LegacyClinicalService).where(LegacyClinicalService.is_active.is_(True))
+        select(ClinicalService).where(ClinicalService.is_active.is_(True))
+        .order_by(ClinicalService.department, ClinicalService.name)
     )
-    services = result.scalars().all()
-    return [LegacyClinicalServiceOut.model_validate(s) for s in services]
+    return [ClinicalServiceOut.model_validate(s) for s in result.scalars()]
+
+
+@router.get("/public/clinic")
+async def clinic_clock(response: Response):
+    from core.config import settings as clinic
+    from zoneinfo import ZoneInfo
+    now = datetime.now(ZoneInfo(clinic.clinic_timezone))
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    ttl = max(0, min(60, int(midnight.timestamp() - now.timestamp())))
+    response.headers["Cache-Control"] = f"private, max-age={ttl}, must-revalidate"
+    return {"timezone": clinic.clinic_timezone, "today": now.date()}
 
 
 @router.get("/public/doctors/{doctor_id}/free-slots", response_model=List[TimeSlotResponse])
@@ -250,212 +173,40 @@ async def get_free_slots(
     body: FreeSlotRequest = FreeSlotRequest(),
     db: AsyncSession = Depends(get_db),
 ):
-    from datetime import date as date_type, time as time_type
-    from zoneinfo import ZoneInfo
-    from models import Doctor as CoreDoctor, TimeSlot as CoreTimeSlot, Appointment as CoreAppointment, AppointmentStatus as CoreAptStatus
-
-    req_date = body.date
-    if slot_date and req_date is None:
-        try:
-            req_date = date_type.fromisoformat(slot_date)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
-
-    core_doc = None
+    from datetime import date
+    from services.scheduling import availability
     try:
-        core_doc = (
-            await db.execute(
-                select(CoreDoctor).where(CoreDoctor.id == doctor_id, CoreDoctor.is_active.is_(True))
-            )
-        ).scalar_one_or_none()
-    except Exception:
-        core_doc = None
-
-    if core_doc is not None:
-        tz = ZoneInfo(settings.clinic_timezone)
-        today_local = datetime.now(tz).date()
-        end_local = today_local + timedelta(days=2)
-        q = select(CoreTimeSlot).where(
-            CoreTimeSlot.doctor_id == doctor_id,
-            CoreTimeSlot.is_booked.is_(False),
-        )
-        if req_date:
-            q = q.where(CoreTimeSlot.date == req_date)
-        else:
-            q = q.where(CoreTimeSlot.date >= today_local, CoreTimeSlot.date <= end_local)
-        q = q.order_by(CoreTimeSlot.date, CoreTimeSlot.start_time)
-        db_slots = (await db.execute(q)).scalars().all()
-
-        # Filter out times occupied by non-cancelled appointments
-        day_start = datetime.combine(req_date or today_local, time_type.min, tzinfo=tz).astimezone(timezone.utc)
-        day_end = datetime.combine(req_date or end_local, time_type.max, tzinfo=tz).astimezone(timezone.utc)
-        booked_apts = (
-            await db.execute(
-                select(CoreAppointment.scheduled_at).where(
-                    CoreAppointment.doctor_id == doctor_id,
-                    CoreAppointment.scheduled_at >= day_start,
-                    CoreAppointment.scheduled_at <= day_end,
-                    CoreAppointment.status.notin_([CoreAptStatus.AUTO_CANCELLED, CoreAptStatus.CANCELLED_BY_PATIENT]),
-                )
-            )
-        ).scalars().all()
-        booked_keys = {
-            (a if a.tzinfo else a.replace(tzinfo=timezone.utc)).astimezone(tz).strftime("%Y-%m-%d %H:%M")
-            for a in booked_apts
-        }
-        visible = [
-            s for s in db_slots
-            if f"{s.date.isoformat()} {s.start_time.strftime('%H:%M')}" not in booked_keys
-        ]
-        if visible:
-            return [TimeSlotResponse.model_validate(s) for s in visible]
-        # Default working hours fallback if doctor hasn't configured custom TimeSlot rows yet
-        target_day = req_date or today_local
-        now_local = datetime.now(tz)
-        fallback: list[TimeSlotResponse] = []
-        for hour, minute in ((9, 0), (10, 30), (13, 30), (15, 0), (16, 30)):
-            st = time_type(hour, minute)
-            if datetime.combine(target_day, st, tzinfo=tz) <= now_local:
-                continue
-            if f"{target_day.isoformat()} {st.strftime('%H:%M')}" in booked_keys:
-                continue
-            et_min = hour * 60 + minute + 45
-            fallback.append(TimeSlotResponse(
-                id=UUID(int=len(fallback) + 1),
-                doctor_id=doctor_id,
-                date=target_day,
-                start_time=st,
-                end_time=time_type(et_min // 60, et_min % 60),
-                is_booked=False,
-            ))
-        return fallback
-
-    # Legacy test compatibility fallback
-    doctor_result = await db.execute(
-        select(Doctor).where(Doctor.id == doctor_id, Doctor.is_active.is_(True))
-    )
-    doctor = doctor_result.scalar_one_or_none()
-    if not doctor:
-        raise HTTPException(status_code=404, detail="Doctor not found")
-
-    if req_date:
-        result = await db.execute(
-            select(TimeSlot)
-            .where(
-                TimeSlot.doctor_id == doctor_id,
-                TimeSlot.date == req_date,
-                TimeSlot.is_booked.is_(False),
-            )
-            .order_by(TimeSlot.start_time)
-        )
-        slots = result.scalars().all()
-        if not slots:
-            slots = _generate_mock_slots(doctor_id, datetime.combine(req_date, datetime.min.time(), timezone.utc), 5)
-        return [TimeSlotResponse.model_validate(s) for s in slots]
-
-    now = datetime.now(timezone.utc)
-    query = select(TimeSlot).where(
-        TimeSlot.doctor_id == doctor_id,
-        TimeSlot.is_booked.is_(False),
-    )
-    end_date = now + timedelta(hours=48)
-    query = query.where(
-        TimeSlot.date >= now.date(),
-        TimeSlot.date <= end_date.date(),
-    )
-    query = query.order_by(TimeSlot.date, TimeSlot.start_time).limit(3)
-    result = await db.execute(query)
-    slots = result.scalars().all()
-
-    if len(slots) < 3:
-        mock_slots = _generate_mock_slots(doctor_id, now, 3 - len(slots))
-        slots = list(slots) + mock_slots
-
-    return [TimeSlotResponse.model_validate(s) for s in slots]
+        day = date.fromisoformat(slot_date) if isinstance(slot_date, str) else body.date
+    except ValueError:
+        raise HTTPException(400, "Invalid date")
+    return await availability(db, day, doctor_id=doctor_id)
 
 
-def _generate_mock_slots(doctor_id: UUID, from_dt: datetime, count: int) -> List[TimeSlot]:
-    """Generate mock time slots for demo purposes."""
-    from datetime import time as time_type
-    slots = []
-    base = from_dt.replace(hour=9, minute=0, second=0, microsecond=0)
-    for i in range(count):
-        slot = TimeSlot(
-            id=UUID(int=i),  # demo only
-            doctor_id=doctor_id,
-            date=base.date() + timedelta(days=i),
-            start_time=time_type(hour=9, minute=min(i * 30, 59)),
-            end_time=time_type(hour=9, minute=min((i * 30) + 30, 59)),
-            is_booked=False,
-        )
-        slots.append(slot)
-    return slots
+@router.get("/public/services/{service_id}/free-slots", response_model=List[TimeSlotResponse])
+async def get_service_slots(service_id: UUID, slot_date: str = Query(..., alias="date"),
+                            doctor_id: UUID | None = None, db: AsyncSession = Depends(get_db)):
+    from datetime import date
+    from services.scheduling import availability
+    try:
+        day = date.fromisoformat(slot_date)
+    except ValueError:
+        raise HTTPException(400, "Invalid date")
+    return await availability(db, day, doctor_id, service_id)
 
 
 # ---------------------------------------------------------------------------
 # Doctor
 # ---------------------------------------------------------------------------
 
-@router.post(
-    "/doctors/appointments/{appointment_id}/inline-upload",
-    response_model=InlineUploadResponse,
-)
-async def inline_upload(
-    appointment_id: UUID,
-    body: InlineUploadRequest,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.ROLE_DOCTOR)),
-):
-    """POST /api/v1/doctors/appointments/{id}/inline-upload."""
-    appt_result = await db.execute(
-        select(Appointment).where(Appointment.id == appointment_id)
-    )
-    appointment = appt_result.scalar_one_or_none()
-    if not appointment:
-        raise HTTPException(status_code=404, detail="Appointment not found")
+@router.post("/doctors/appointments/{appointment_id}/inline-upload", deprecated=True, status_code=410)
+async def inline_upload(appointment_id: UUID):
+    raise HTTPException(410, "Inline upload is unavailable")
 
-    if appointment.doctor_id != current_user.id and current_user.role != UserRole.ROLE_ADMIN:
-        raise HTTPException(status_code=403, detail="Not authorized")
-
-
-    # Security: Validate file_url to prevent SSRF
-    from urllib.parse import urlparse
-    import socket
-    parsed = urlparse(body.file_url)
-    if parsed.scheme not in ("http", "https"):
-        raise HTTPException(status_code=400, detail="Invalid URL scheme")
-    try:
-        ip = socket.gethostbyname(parsed.hostname)
-        if ip.startswith("127.") or ip.startswith("10.") or ip.startswith("192.168."):
-            raise HTTPException(status_code=400, detail="Internal IPs blocked (SSRF prevention)")
-    except socket.error:
-        raise HTTPException(status_code=400, detail="Unresolvable hostname")
-
-    # In production, validate file_url and store attachment
-    logger.info(
-        "Doctor %s uploaded %s to appointment %s",
-        current_user.id,
-        body.file_type,
-        appointment_id,
-    )
-
-    return InlineUploadResponse(
-        appointment_id=appointment_id,
-        file_type=body.file_type,
-        file_url=body.file_url,
-        uploaded_by=current_user.id,
-        message=f"{body.file_type.capitalize()} uploaded successfully",
-    )
-
-
-# ---------------------------------------------------------------------------
-# Admin — Compliance
-# ---------------------------------------------------------------------------
 
 @router.get("/admin/patients/compliance", response_model=ComplianceResponse)
 async def get_compliance(
     db: AsyncSession = Depends(get_db),
-    staff: dict = Depends(__import__("core.security", fromlist=["require_admin"]).require_admin),
+    staff: dict = Depends(require_admin),
 ):
     """GET /api/v1/admin/patients/compliance — flagged patients within next 48h."""
     from models import (
@@ -470,6 +221,7 @@ async def get_compliance(
     terminal = (
         CoreAptStatus.AUTO_CANCELLED,
         CoreAptStatus.CANCELLED_BY_PATIENT,
+        CoreAptStatus.CANCELLED_BY_STAFF,
         CoreAptStatus.COMPLETED,
     )
 
@@ -539,7 +291,7 @@ async def get_compliance(
 @router.get("/admin/doctors/workload", response_model=WorkloadResponse)
 async def get_workload(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.ROLE_ADMIN)),
+    staff: dict = Depends(require_admin),
 ):
     """GET /api/v1/admin/doctors/workload — aggregated appointments."""
     now = datetime.now(timezone.utc)
@@ -548,16 +300,15 @@ async def get_workload(
     result = await db.execute(
         select(
             Doctor.id,
-            User.full_name,
+            Doctor.full_name,
             Appointment.status,
             func.count(Appointment.id).label("cnt"),
         )
-        .join(User, Doctor.user_id == User.id)
         .outerjoin(
             Appointment,
-            and_(Appointment.doctor_id == Doctor.id, Appointment.scheduled_at >= thirty_days_ago),
+            and_(Appointment.doctor_id == Doctor.id, Appointment.scheduled_at >= thirty_days_ago, Appointment.scheduled_at <= now),
         )
-        .group_by(Doctor.id, User.full_name, Appointment.status)
+        .group_by(Doctor.id, Doctor.full_name, Appointment.status)
     )
     grouped: dict = {}
     for doc_id, full_name, apt_status, cnt in result.all():
@@ -584,29 +335,15 @@ async def get_workload(
 # Service Records
 # ---------------------------------------------------------------------------
 
-@router.post("/service-records", response_model=ServiceRecordResponse)
-async def create_service_record(
-    body: ServiceRecordCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.ROLE_PATIENT, UserRole.ROLE_DOCTOR, UserRole.ROLE_ADMIN)),
-):
-    """Create a new service record (MRI, X-ray, etc.)."""
-    record = ServiceRecord(
-        patient_id=current_user.id,
-        service_type=ServiceType(body.service_type),
-        booking_date=body.booking_date,
-        time_slot=body.time_slot,
-        notes=body.notes,
-        status=ServiceRecordStatus.BOOKED,
-    )
-    db.add(record)
-    await db.commit()
-    await db.refresh(record)
-    return ServiceRecordResponse.model_validate(record)
+@router.post("/service-records", deprecated=True, status_code=410)
+async def create_service_record():
+    """A service booking must reserve capacity through the appointment transaction."""
+    raise HTTPException(410, "Use POST /api/patient/appointments with a clinical_service_id and a published slot")
 
 
 @router.get("/service-records")
 async def list_service_records(
+    page: int | None = Query(None, ge=1), page_size: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     staff: dict = Depends(__import__("core.security", fromlist=["get_current_staff"]).get_current_staff),
 ):
@@ -615,8 +352,15 @@ async def list_service_records(
     from schemas.schemas import ServiceRecordOut as CoreServiceRecordOut
 
     q = select(CoreServiceRecord).order_by(CoreServiceRecord.created_at.desc())
-    if staff.get("role") == "doctor" and staff.get("doctor_id") and not staff.get("is_master"):
+    if staff.get("role") == "doctor" and not staff.get("is_master"):
+        if not staff.get("doctor_id"):
+            raise HTTPException(403, "Doctor profile not linked to staff account")
         q = q.where(CoreServiceRecord.doctor_id == UUID(str(staff["doctor_id"])))
+    q = q.order_by(CoreServiceRecord.id)
+    if page is not None:
+        total = await db.scalar(select(func.count()).select_from(q.order_by(None).subquery()))
+        rows = (await db.scalars(q.offset((page-1)*page_size).limit(page_size))).all()
+        return {"items":[CoreServiceRecordOut.model_validate(r) for r in rows], "total":total}
     records = (await db.execute(q)).scalars().all()
     return [CoreServiceRecordOut.model_validate(r) for r in records]
 
@@ -634,15 +378,6 @@ def register_routes(app):
     """Register all routes on the app."""
     app.include_router(router, prefix="/api/v1")
 
-
-import os
-import httpx
-from fastapi.responses import RedirectResponse
-import uuid
-from urllib.parse import quote
-from sqlalchemy.exc import IntegrityError
-from models import Patient, StaffUser, StaffRole, Doctor as CoreDoctor
-from core.security import create_patient_access_token, create_staff_access_token, hash_password
 
 @router.get("/auth/google/login")
 async def google_login(role: str = "patient"):

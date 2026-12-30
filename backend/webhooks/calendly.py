@@ -11,7 +11,8 @@ from core.database import get_db
 from core.logging import correlation_id, get_logger
 from core.security import verify_calendly_webhook
 from models import Appointment, AppointmentStatus, Patient, WebhookEvent, generate_ref_code
-from pipeline.notifications import send_intake_request_email
+from models.models import BookingAction
+from services.booking_delivery import retry_due
 from schemas.schemas import CalendlyWebhookPayload
 
 router = APIRouter(tags=["webhooks"])
@@ -61,38 +62,47 @@ async def calendly_webhook(
     data = payload.payload
     event_uuid = _extract_event_uuid(data)
 
-    existing = await db.execute(select(WebhookEvent).where(WebhookEvent.dedupe_key == event_uuid))
+    if event not in ("invitee.created", "invitee.canceled"):
+        return {"status": "ignored"}
+    if not event_uuid or len(event_uuid) > 220:
+        raise HTTPException(400, "Invalid calendar event identifier")
+    # A cancellation and creation refer to the same event. Serialize their
+    # commits even if the cancellation arrives before there is an appointment.
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("calendly:" + event_uuid))))
+    key = f"calendly:{event}:{event_uuid}"
+    existing = await db.execute(select(WebhookEvent).where(
+        WebhookEvent.source == "calendly", WebhookEvent.event_type == event,
+        WebhookEvent.dedupe_key.in_([key, event_uuid])))
     if existing.scalar_one_or_none():
         return {"status": "duplicate_ignored"}
-
-    await broadcast_event("webhook.calendly_received", {
-        "event_uuid": event_uuid,
-        "event_type": event,
-        "correlation_id": cid,
-    })
 
     webhook_event = WebhookEvent(
         id=uuid.uuid4(),
         source="calendly",
-        dedupe_key=event_uuid,
+        dedupe_key=key,
         event_type=event,
         raw_payload=data,
     )
 
     try:
-        if event == "invitee.created":
-            await _handle_booking(db, data, cid, background_tasks)
-        elif event == "invitee.canceled":
-            await _handle_cancellation(db, data, cid)
-        webhook_event.processed_at = datetime.now(timezone.utc)
+        async with db.begin_nested():
+            if event == "invitee.created":
+                await _handle_booking(db, data, cid, background_tasks)
+            else:
+                await _handle_cancellation(db, data, cid, background_tasks)
+            webhook_event.processed_at = datetime.now(timezone.utc)
     except HTTPException:
         raise
-    except Exception as e:
-        webhook_event.error_message = str(e)
-        logger.error("calendly_handler_error", correlation_id=cid, error=str(e))
+    except Exception as exc:
+        webhook_event.error_message = type(exc).__name__
+        logger.error("calendly_handler_error", correlation_id=cid, error_type=type(exc).__name__)
 
     db.add(webhook_event)
     await db.commit()
+    if webhook_event.error_message:
+        raise HTTPException(503, "Calendar change held for review")
+    await broadcast_event("webhook.calendly_received", {"correlation_id":cid})
     return {"status": "ok", "event_uuid": event_uuid}
 
 
@@ -125,6 +135,13 @@ async def _handle_booking(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing scheduled_event.start_time")
     scheduled_at = datetime.fromisoformat(scheduled_at_iso.replace("Z", "+00:00"))
 
+    cancelled = await db.scalar(select(WebhookEvent.id).where(
+        WebhookEvent.source == "calendly", WebhookEvent.event_type == "invitee.canceled",
+        WebhookEvent.dedupe_key.in_([event_uuid, f"calendly:invitee.canceled:{event_uuid}"]),
+        WebhookEvent.processed_at.is_not(None)))
+    if cancelled:
+        return
+
     event_type_uri = (data.get("scheduled_event") or {}).get("event_type") or data.get("event_type")
     doctor_id_value = None
     if event_type_uri:
@@ -150,7 +167,20 @@ async def _handle_booking(
     if (await db.execute(select(Appointment).where(Appointment.calendly_event_uuid == event_uuid))).scalar_one_or_none():
         return
 
+    from services.scheduling import claim
+    from core.config import settings
+    from zoneinfo import ZoneInfo
+    if not doctor_id_value or not scheduled_at.tzinfo:
+        raise HTTPException(409, "Calendar booking needs a mapped clinician and time zone")
+    local = scheduled_at.astimezone(ZoneInfo(settings.clinic_timezone))
+    await db.scalar(select(Patient.id).where(Patient.id == patient.id).with_for_update())
+    slot, end = await claim(db, patient.id, local.date(), local.time(), doctor_id_value)
+    end_iso = (data.get("scheduled_event") or {}).get("end_time") or data.get("end_time")
+    if end_iso and datetime.fromisoformat(end_iso.replace("Z", "+00:00")) > end:
+        raise HTTPException(409, "Calendar event exceeds slot capacity")
     appointment = Appointment(
+        time_slot_id=slot.id,
+        ends_at=end,
         id=uuid.uuid4(),
         patient_id=patient.id,
         ref_code=generate_ref_code(),
@@ -162,10 +192,13 @@ async def _handle_booking(
     db.add(appointment)
     await db.flush()
 
+    db.add(BookingAction(appointment_id=appointment.id, kind="intake"))
     if background_tasks is not None:
-        background_tasks.add_task(send_intake_request_email, {}, str(appointment.id), cid)
+        background_tasks.add_task(retry_due)
 
-    await broadcast_event(
+    if background_tasks is None:
+        return
+    background_tasks.add_task(broadcast_event,
         "intake.request_queued",
         {
             "appointment_id": str(appointment.id),
@@ -178,21 +211,20 @@ async def _handle_booking(
     )
 
 
-async def _handle_cancellation(db: AsyncSession, data: dict, cid: str):
+async def _handle_cancellation(db: AsyncSession, data: dict, cid: str, background_tasks=None):
     event_uuid = _extract_event_uuid(data)
     appointment = (
         await db.execute(
             select(Appointment).where(Appointment.calendly_event_uuid == event_uuid).with_for_update()
         )
     ).scalar_one_or_none()
-    if appointment and appointment.status not in (
-        AppointmentStatus.COMPLETED,
-        AppointmentStatus.CANCELLED_BY_PATIENT,
-        AppointmentStatus.AUTO_CANCELLED,
-    ):
-        appointment.status = AppointmentStatus.CANCELLED_BY_PATIENT
-        appointment.updated_at = datetime.now(timezone.utc)
-        await broadcast_event(
+    from services.scheduling import cancel, CLOSED
+    from models import ActorType
+    if appointment and appointment.status not in CLOSED:
+        await cancel(db, appointment, ActorType.SYSTEM, "Calendly", external=True)
+        if background_tasks is None:
+            return
+        background_tasks.add_task(broadcast_event,
             "appointment.cancelled_by_patient",
             {
                 "appointment_id": str(appointment.id),

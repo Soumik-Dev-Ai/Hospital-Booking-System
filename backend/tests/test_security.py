@@ -1,7 +1,6 @@
 """Tests for security middleware and quarantine."""
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from security.quarantine import (
@@ -10,7 +9,7 @@ from security.quarantine import (
     unquarantine_user,
     update_user_quarantine_flag,
 )
-from database.models import User, QuarantinedUser, UserRole
+from database.models import User, UserRole
 
 
 class TestQuarantine:

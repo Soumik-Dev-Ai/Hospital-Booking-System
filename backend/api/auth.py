@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from database import get_db
-from database.models import User, UserRole, QuarantinedUser
+from database.models import User, UserRole
 from database.schemas import LoginRequest, LoginResponse
 
 logger = logging.getLogger(__name__)

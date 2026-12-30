@@ -7,17 +7,13 @@ Verifies:
   - Admin system-health includes http_metrics and gmail_watch_health
   - Cron uses structlog with correlation_id
 """
-import asyncio
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
-import uuid
 
 import pytest
 
 from core.metrics import Metrics, metrics
 from core.middleware import RequestTracingMiddleware
-from core.logging import correlation_id
 from starlette.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
@@ -122,7 +118,7 @@ class TestAIProviderMetrics:
                   "past_medical_history": "", "past_surgical_history": "", "family_history": "",
                   "social_history": "", "additional_notes": "", "completeness_score": 80,
                   "missing_fields": []}
-        summary = IntakeSummary(**sample)
+        IntakeSummary(**sample)
 
         with patch.object(primary_provider, "_chat_complete", new_callable=AsyncMock) as mock_chat:
             mock_chat.return_value = '{"chief_complaint":"test","current_medications":[],"allergies":[],"past_medical_history":"","past_surgical_history":"","family_history":"","social_history":"","additional_notes":"","completeness_score":80,"missing_fields":[]}'
@@ -182,7 +178,7 @@ class TestCronCorrelationId:
     @pytest.mark.asyncio
     async def test_gmail_watch_renewal_skips_missing_pubsub_topic(self):
         """renew_gmail_watch must degrade gracefully on HttpError 404 instead of crashing cron."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import AsyncMock, patch
         from googleapiclient.errors import HttpError
         from jobs.gmail_watch_renewal import renew_gmail_watch
 

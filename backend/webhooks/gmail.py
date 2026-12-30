@@ -21,7 +21,7 @@ from models import (
     Patient,
     WebhookEvent,
 )
-from pipeline.ai_parser import process_intake_reply
+from services.intake_queue import enqueue, drain
 from services.ai_edge_cases import filter_attachments, sanitize_incoming_text
 from services.gmail_client import gmail_client
 
@@ -82,29 +82,21 @@ async def _process_gmail_push(
     if not history_id:
         return {"status": "acked_no_history_id"}
 
-    if not is_replay:
-        existing = await db.execute(select(WebhookEvent).where(WebhookEvent.dedupe_key == history_id))
-        if existing.scalar_one_or_none():
-            return {"status": "duplicate_ignored"}
-
-    await broadcast_event("webhook.gmail_received", {"history_id": history_id, "correlation_id": cid})
-
     webhook_event = None
     if not is_replay:
-        webhook_event = WebhookEvent(
-            id=uuid.uuid4(),
-            source="gmail_pubsub",
-            dedupe_key=history_id,
-            event_type="gmail_push",
-            raw_payload=body,
-        )
-        db.add(webhook_event)
+        webhook_event = await db.scalar(select(WebhookEvent).filter_by(dedupe_key=history_id))
+        if webhook_event and webhook_event.processed_at:
+            return {"status": "duplicate_ignored"}
+        if not webhook_event:
+            webhook_event = WebhookEvent(id=uuid.uuid4(), source="gmail_pubsub",
+                dedupe_key=history_id, event_type="gmail_push", raw_payload=body)
+            db.add(webhook_event)
 
     prior_watch_state = await _get_latest_watch_state(db)
     last_id = prior_watch_state.history_id if prior_watch_state else "0"
+    await db.commit()  # Persist the receipt and release the connection before Gmail I/O.
     new_history_id = None
     processed = 0
-    processing_failed = False
 
     try:
         history_result = await gmail_client.history_list(last_id)
@@ -113,9 +105,11 @@ async def _process_gmail_push(
         for change in history_result.get("history", []):
             for msg_added in change.get("messagesAdded", []):
                 msg_id = (msg_added.get("message") or {}).get("id")
+                if db.in_transaction():
+                    await db.commit()  # Previous message is durable and idempotent.
                 full_msg = await gmail_client.get_message(msg_id)
                 if not full_msg:
-                    continue
+                    raise RuntimeError("Message unavailable")
 
                 from_addr = gmail_client.extract_from_address(full_msg)
                 if not from_addr:
@@ -135,7 +129,6 @@ async def _process_gmail_push(
                     logger.warning(
                         "gmail_prompt_injection_quarantined",
                         correlation_id=cid,
-                        from_addr=sender_norm,
                         patterns=firewall_result.matched_patterns,
                     )
                     continue
@@ -146,8 +139,7 @@ async def _process_gmail_push(
                     logger.warning(
                         "gmail_unsafe_attachments_rejected",
                         correlation_id=cid,
-                        from_addr=sender_norm,
-                        filenames=[i.get("filename") for i in rejected],
+                        count=len(rejected),
                     )
 
                 ref_code = gmail_client.extract_ref_id(combined_text)
@@ -168,7 +160,7 @@ async def _process_gmail_push(
                                 action="SPOOFED_REF_REPLY",
                                 entity_type="Appointment",
                                 entity_id=appointment.id,
-                                details={"from_addr": sender_norm, "ref_code": ref_code},
+                                details={"correlation_id": cid},
                             ))
                             appointment = None
                             continue
@@ -177,8 +169,8 @@ async def _process_gmail_push(
                 if not reply_text.strip():
                     continue
 
-                if not appointment:
-                    appointment = (
+                if not appointment and not ref_code:
+                    candidates = (
                         await db.execute(
                             select(Appointment)
                             .join(Patient, Appointment.patient_id == Patient.id)
@@ -186,9 +178,11 @@ async def _process_gmail_push(
                                 func.lower(Patient.email) == sender_norm,
                                 Appointment.status.in_(_REPLY_ELIGIBLE_STATUSES),
                             )
-                            .order_by(Appointment.scheduled_at.asc())
+                            .order_by(Appointment.scheduled_at.asc()).limit(2)
                         )
-                    ).scalars().first()
+                    ).scalars().all()
+                    if len(candidates) == 1:
+                        appointment = candidates[0]
 
                 if not appointment:
                     db.add(AuditLog(
@@ -197,31 +191,19 @@ async def _process_gmail_push(
                         action="UNMATCHED_REPLY",
                         entity_type="Patient",
                         entity_id=uuid.UUID(int=0),
-                        details={"from_addr": sender_norm, "subject": subj[:200]},
+                        details={"correlation_id": cid},
                     ))
                     continue
 
-                if background_tasks is not None:
-                    background_tasks.add_task(process_intake_reply, {}, str(appointment.id), reply_text, cid)
-                else:
-                    await process_intake_reply({}, str(appointment.id), reply_text, cid)
-
-                await broadcast_event(
-                    "intake.reply_received",
-                    {
-                        "appointment_id": str(appointment.id),
-                        "from_addr": sender_norm,
-                        "ref_code": ref_code,
-                        "doctor_id": str(appointment.doctor_id) if appointment.doctor_id else None,
-                        "correlation_id": cid,
-                    },
-                    doctor_id=str(appointment.doctor_id) if appointment.doctor_id else None,
-                )
+                if not await enqueue(db, msg_id, appointment.id, reply_text):
+                    continue
                 processed += 1
 
-        if new_history_id and not processing_failed:
+        if new_history_id:
             if prior_watch_state:
-                prior_watch_state.history_id = str(new_history_id)
+                await db.refresh(prior_watch_state, with_for_update=True)
+                if int(new_history_id) > int(prior_watch_state.history_id):
+                    prior_watch_state.history_id = str(new_history_id)
             else:
                 db.add(GmailWatchState(
                     id=uuid.uuid4(),
@@ -234,13 +216,21 @@ async def _process_gmail_push(
             webhook_event.error_message = None
 
     except Exception as e:
-        processing_failed = True
-        if webhook_event is not None:
-            webhook_event.error_message = str(e)
-        logger.error("gmail_handler_error_no_cursor_advance", correlation_id=cid, error=str(e))
+        await db.rollback()
+        if is_replay:
+            raise
+        event = await db.scalar(select(WebhookEvent).filter_by(dedupe_key=history_id))
+        if event and not event.processed_at:
+            event.error_message = type(e).__name__
+        await db.commit()
+        logger.error("gmail_handler_error_no_cursor_advance", correlation_id=cid, error_type=type(e).__name__)
+        raise HTTPException(503, "Mailbox processing incomplete. Retry delivery.") from e
 
     await db.commit()
-    return {"status": "ok", "processed_messages": processed, "cursor_advanced": not processing_failed}
+    await broadcast_event("webhook.gmail_received", {"correlation_id":cid})
+    if processed and background_tasks is not None:
+        background_tasks.add_task(drain)
+    return {"status": "ok", "processed_messages": processed, "cursor_advanced": int(new_history_id or 0) > int(last_id)}
 
 
 async def _get_latest_watch_state(db: AsyncSession) -> GmailWatchState | None:

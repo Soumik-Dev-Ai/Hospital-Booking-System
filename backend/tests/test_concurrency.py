@@ -160,7 +160,7 @@ class TestSheetsBatchUpsert:
 
         with patch.object(asyncio.get_event_loop(), "run_in_executor", new_callable=AsyncMock) as mock_exec:
             mock_exec.side_effect = lambda _, fn, *a, **k: fn(*a, **k)
-            result = await client.batch_upsert_appointments(rows, datetime.now(timezone.utc))
+            await client.batch_upsert_appointments(rows, datetime.now(timezone.utc))
 
         # Should have done read + append (or batchUpdate if existing)
         # With empty read, rows are new → append called

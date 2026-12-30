@@ -39,7 +39,7 @@ class TestPromptInjectionFirewall:
         mock_db.add = MagicMock()
         mock_db.commit = AsyncMock()
 
-        with patch("security.firewall.QuarantinedUser") as mock_model:
+        with patch("security.firewall.QuarantinedUser"):
             with patch("database.async_session_factory") as mock_factory:
                 mock_factory.return_value.__aenter__ = AsyncMock(return_value=mock_db)
                 mock_factory.return_value.__aexit__ = AsyncMock(return_value=False)

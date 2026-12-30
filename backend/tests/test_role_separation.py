@@ -2,7 +2,6 @@
 admin routes, admin tokens CAN reach doctor routes (superset), patient tokens are
 rejected by both doctor and admin routes, and staff login issues role-correct JWTs.
 """
-import time
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,9 +13,7 @@ from core.security import (
     create_staff_access_token, create_patient_access_token,
     hash_password, verify_password,
 )
-from core.config import settings
 from core.database import get_db as get_db_dependency
-from models import StaffRole
 
 
 # ── helpers ───────────────────────────────────────────────────
@@ -105,7 +102,6 @@ class TestStaffTokenSecurity:
             mock_s.jwt_access_token_expire_minutes = 60
             token = create_staff_access_token(subject="a@b.com", role="admin")
         # verify_access_token uses the (real) settings.jwt_secret_key, not the patched one.
-        from core.security import verify_access_token
         # If the real secret differs, payload is None. If it matches, role is admin.
         payload = verify_access_token(token)
         assert payload is None or payload.get("role") in ("admin", "doctor", "patient")

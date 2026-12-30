@@ -1,4 +1,4 @@
-import logging, traceback
+import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from core.database import Base, engine
+from core.database import Base, engine, async_session_factory
+from core.readiness import prepare_web, probe_web
 from api.routes import router as api_router
 from api.patient import router as patient_router
 from api.doctor import router as doctor_router
@@ -33,19 +34,28 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
-    try:
+    if settings.app_env.lower() in ("production", "prod"):
+        await prepare_web(async_session_factory)
+    else:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-        logger.info('Database tables created / verified')
-    except Exception as e:
-        logger.warning(f'Database table check notice: {e}')
 
     try:
         await notify_startup('Alder & Sage backend started successfully')
     except Exception as e:
         logger.warning(f'Startup notification notice: {e}')
-    yield
+    import asyncio
+    from api.lives import relay
+    from core.readiness import snapshot_loop
+    tasks = []
+    if settings.app_env.lower() in ("prod", "production"):
+        tasks = [asyncio.create_task(job()) for job in (relay, snapshot_loop)]
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     # Shutdown
     logger.info('Shutting down Alder & Sage backend')
 
@@ -66,11 +76,11 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
-    return JSONResponse(status_code=exc.status_code, content={'detail': exc.detail})
+    return JSONResponse(status_code=exc.status_code, content={'detail': exc.detail}, headers=exc.headers)
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Unhandled on {request.url.path}: {exc}\n{traceback.format_exc()}")
+    logger.error("Unhandled request error (%s)", type(exc).__name__)
     return JSONResponse(status_code=500, content={'detail': 'Internal Server Error'})
 
 
@@ -99,6 +109,15 @@ app.include_router(lives_router)
 app.include_router(webhooks_admin_router, tags=['Admin Webhooks'])
 app.include_router(calendly_webhook_router, prefix='/webhooks', tags=['Webhooks'])
 app.include_router(gmail_webhook_router, prefix='/webhooks', tags=['Webhooks'])
+
+
+@app.get("/ready")
+async def ready():
+    try:
+        await probe_web(async_session_factory)
+    except Exception:
+        return JSONResponse({"ready": False}, status_code=503)
+    return {"ready": True}
 
 
 @app.get('/health')

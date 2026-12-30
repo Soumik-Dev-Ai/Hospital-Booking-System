@@ -1,13 +1,11 @@
 """Conftest — shared fixtures for the test suite."""
 
-import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import sessionmaker
 
 # Use in-memory SQLite for tests (faster, no DB required)
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
@@ -21,8 +19,7 @@ async def db_session():
     """Create an in-memory test database with all tables."""
     engine = create_async_engine(TEST_DATABASE_URL, echo=False)
     async with engine.begin() as conn:
-        import sys
-        sys.path.insert(0, ".")
+        # Legacy User and Quarantine tests only. Migrated workflow tests use core.database.Base.
         from database.models import Base
         await conn.run_sync(Base.metadata.create_all)
     async with AsyncSession(engine, expire_on_commit=False) as session:

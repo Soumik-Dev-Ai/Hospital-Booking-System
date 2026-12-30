@@ -1,11 +1,9 @@
 """Tests for queue/ai_parser.py — IntakeSummary parsing, compliance threshold, NEEDS_MANUAL_REVIEW."""
 import uuid
-from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from models import Appointment, AppointmentStatus, IntakeSubmission
 from schemas.schemas import IntakeSummary
 from services.ai_provider import _core_fields_present
 

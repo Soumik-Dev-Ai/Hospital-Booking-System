@@ -9,12 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from core.database import get_db
 from core.security import require_admin
 from core.logging import get_logger
-from models import ActorType, Appointment, AuditLog
+from models import ActorType, Appointment, AuditLog, Patient, IntakeSubmission
 
 router = APIRouter(prefix="/api/export", tags=["export"])
 logger = get_logger("api.export")
@@ -40,6 +39,37 @@ def _parse_iso_dt(value: str, *, end_of_day: bool = False) -> datetime:
     return dt
 
 
+async def _stream(db, query, header, formatter, action, entity, filename, staff):
+    # Complete the access audit before disclosing any data. Own the streaming
+    # session so a disconnected or slow client cannot outlive a request dependency.
+    from sqlalchemy.ext.asyncio import AsyncSession
+    bind = db.bind
+    db.add(AuditLog(actor_type=ActorType.ADMIN, action=action, entity_type=entity,
+                    entity_id=uuid.UUID(int=0), details={"by":staff["email"]}))
+    await db.commit()
+
+    async def generate():
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(header)
+        yield output.getvalue()
+        async with AsyncSession(bind) as reader:
+            stream = await reader.stream(query.execution_options(yield_per=100))
+            try:
+                async for batch in stream.partitions(100):
+                    output.seek(0)
+                    output.truncate()
+                    for item in batch:
+                        writer.writerow(formatter(item))
+                    yield output.getvalue()
+            finally:
+                await stream.close()
+
+    stamp = datetime.now(timezone.utc).date().isoformat()
+    return StreamingResponse(generate(), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="{filename}_{stamp}.csv"', "Cache-Control":"no-store"})
+
+
 @router.get("/appointments.csv")
 async def export_appointments_csv(
     from_date: str | None = Query(None, alias="from"),
@@ -49,61 +79,48 @@ async def export_appointments_csv(
 ):
     """Download appointment ledger as formula-safe CSV."""
     query = (
-        select(Appointment)
-        .options(selectinload(Appointment.patient), selectinload(Appointment.intake_submission))
-        .order_by(Appointment.scheduled_at.asc())
+        select(
+            Appointment.id, Appointment.calendly_event_uuid, Appointment.scheduled_at,
+            Patient.full_name, Patient.email, Patient.phone, Appointment.status,
+            IntakeSubmission.completeness_score, IntakeSubmission.missing_fields,
+            IntakeSubmission.summary_doc_url, Appointment.warning_sent_at,
+            Appointment.reminder_sent_at, Appointment.auto_cancelled_at,
+        )
+        .select_from(Appointment)
+        .outerjoin(Appointment.patient)
+        .outerjoin(Appointment.intake_submission)
+        .order_by(Appointment.scheduled_at.asc(), Appointment.id)
     )
     if from_date:
         query = query.where(Appointment.scheduled_at >= _parse_iso_dt(from_date))
     if to_date:
         query = query.where(Appointment.scheduled_at <= _parse_iso_dt(to_date, end_of_day=True))
 
-    appointments = (await db.execute(query)).scalars().all()
-
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow([
+    header = [
         "appointment_id", "calendly_event_uuid", "scheduled_at",
         "patient_name", "patient_email", "patient_phone",
         "status", "completeness_score", "missing_fields", "summary_doc_url",
         "warning_sent_at", "reminder_sent_at", "auto_cancelled_at",
-    ])
-    for apt in appointments:
-        patient = apt.patient
-        intake = apt.intake_submission
-        missing = ",".join(intake.missing_fields) if intake and intake.missing_fields else ""
-        score = intake.completeness_score if intake else ""
-        doc_url = intake.summary_doc_url if intake else ""
-        writer.writerow([
+    ]
+    def format_row(apt):
+        missing = ",".join(apt.missing_fields or [])
+        return [
             str(apt.id),
             _csv_safe(apt.calendly_event_uuid),
             apt.scheduled_at.isoformat() if apt.scheduled_at else "",
-            _csv_safe(patient.full_name if patient else ""),
-            _csv_safe(patient.email if patient else ""),
-            _csv_safe(patient.phone if patient else ""),
+            _csv_safe(apt.full_name),
+            _csv_safe(apt.email),
+            _csv_safe(apt.phone),
             apt.status.value if apt.status else "",
-            score,
+            apt.completeness_score,
             _csv_safe(missing),
-            _csv_safe(doc_url),
+            _csv_safe(apt.summary_doc_url),
             apt.warning_sent_at.isoformat() if apt.warning_sent_at else "",
             apt.reminder_sent_at.isoformat() if apt.reminder_sent_at else "",
             apt.auto_cancelled_at.isoformat() if apt.auto_cancelled_at else "",
-        ])
+        ]
 
-    db.add(AuditLog(
-        id=uuid.uuid4(),
-        actor_type=ActorType.ADMIN,
-        action="EXPORT_APPOINTMENTS_CSV",
-        entity_type="Appointment",
-        entity_id=uuid.UUID(int=0),
-        details={"by": staff["email"], "row_count": len(appointments)},
-    ))
-    await db.commit()
-
-    today_stamp = datetime.now(timezone.utc).date().isoformat()
-    headers = {"Content-Disposition": f'attachment; filename="patient_intake_{today_stamp}.csv"'}
-    logger.info("csv_exported", user=staff["email"], row_count=len(appointments))
-    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers=headers)
+    return await _stream(db, query, header, format_row, "EXPORT_APPOINTMENTS_CSV", "Appointment", "patient_intake", staff)
 
 
 @router.get("/audit.csv")
@@ -114,21 +131,20 @@ async def export_audit_csv(
     staff: dict = Depends(require_admin),
 ):
     """Download administrative & clinical audit trail as formula-safe CSV."""
-    query = select(AuditLog).order_by(AuditLog.created_at.desc())
+    query = select(
+        AuditLog.id, AuditLog.created_at, AuditLog.actor_type, AuditLog.action,
+        AuditLog.entity_type, AuditLog.entity_id, AuditLog.details,
+    ).order_by(AuditLog.created_at.desc(), AuditLog.id)
     if from_date:
         query = query.where(AuditLog.created_at >= _parse_iso_dt(from_date))
     if to_date:
         query = query.where(AuditLog.created_at <= _parse_iso_dt(to_date, end_of_day=True))
 
-    logs = (await db.execute(query)).scalars().all()
-
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow(["ID", "Timestamp", "Actor Type", "Action", "Entity Type", "Entity ID", "Details"])
-    for entry in logs:
+    header = ["ID", "Timestamp", "Actor Type", "Action", "Entity Type", "Entity ID", "Details"]
+    def format_row(entry):
         actor = entry.actor_type.value if hasattr(entry.actor_type, "value") else str(entry.actor_type or "")
         det_str = json.dumps(entry.details) if entry.details else ""
-        writer.writerow([
+        return [
             str(entry.id),
             entry.created_at.isoformat() if entry.created_at else "",
             _csv_safe(actor),
@@ -136,19 +152,6 @@ async def export_audit_csv(
             _csv_safe(entry.entity_type or ""),
             str(entry.entity_id or ""),
             _csv_safe(det_str),
-        ])
+        ]
 
-    db.add(AuditLog(
-        id=uuid.uuid4(),
-        actor_type=ActorType.ADMIN,
-        action="EXPORT_AUDIT_CSV",
-        entity_type="AuditLog",
-        entity_id=uuid.UUID(int=0),
-        details={"by": staff["email"], "row_count": len(logs)},
-    ))
-    await db.commit()
-
-    today_stamp = datetime.now(timezone.utc).date().isoformat()
-    headers = {"Content-Disposition": f'attachment; filename="aurelis_audit_trail_{today_stamp}.csv"'}
-    logger.info("audit_csv_exported", user=staff["email"], count=len(logs))
-    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers=headers)
+    return await _stream(db, query, header, format_row, "EXPORT_AUDIT_CSV", "AuditLog", "aurelis_audit_trail", staff)

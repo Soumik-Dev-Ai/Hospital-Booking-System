@@ -2,8 +2,8 @@
 import base64
 import json
 import uuid
-from datetime import date, datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -25,6 +25,7 @@ from models import (
     Patient,
     ServiceRecord,
     ServiceRecordStatus,
+    TimeSlot,
 )
 from schemas.schemas import (
     ChecklistSubmitRequest,
@@ -71,6 +72,11 @@ async def test_book_clinical_service_reschedule_cancel_and_checklist(core_db: As
     await core_db.commit()
 
     future_day = (datetime.now(timezone.utc) + timedelta(days=5)).date()
+    for offset, hour, minute in [(0, 10, 30), (1, 14, 0)]:
+        core_db.add(TimeSlot(doctor_id=doctor.id, date=future_day + timedelta(days=offset),
+                             start_time=datetime.min.time().replace(hour=hour, minute=minute),
+                             end_time=datetime.min.time().replace(hour=hour+1, minute=minute)))
+    await core_db.commit()
     bg = BackgroundTasks()
     booked = await book_appointment(
         PatientBookAppointmentRequest(
@@ -237,7 +243,7 @@ async def test_circuit_breaker_ignores_4xx_and_calendly_urls():
     assert cb.state == "CLOSED"
 
     # Verify CalendlyClient uses auth.calendly.com & POST /cancellation
-    cc = CalendlyClient()
+    CalendlyClient()
     import inspect
     assert "auth.calendly.com" in inspect.getsource(CalendlyClient._get_token) or "CALENDLY_AUTH_BASE" in inspect.getsource(CalendlyClient._get_token)
     assert "cancellation" in inspect.getsource(CalendlyClient.cancel_event)

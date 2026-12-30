@@ -1,7 +1,6 @@
 """Tests for the AI pipeline."""
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 from ai.pipeline import (
     route_input,
     extract_fields,
@@ -29,7 +28,6 @@ class TestAIRouting:
     @pytest.mark.asyncio
     async def test_heuristic_routing(self):
         """Test heuristic fallback routing."""
-        from ai.pipeline import _heuristic_route
         result = await _heuristic_route("short text")
         assert result == "simple"
 

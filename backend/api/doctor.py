@@ -8,14 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 
+from services.scheduling import CLOSED, CANCELLED, parse_filter as _parse_iso_dt
 from api.lives import broadcast_event
 from core.database import get_db
 from core.security import require_staff_doctor
 from core.logging import get_logger
 from core.encryption import decrypt_json
 from models import (
-    Appointment, AppointmentStatus, IntakeSubmission,
-    Prescription, PrescriptionStatus, Doctor, TimeSlot,
+    Appointment, AppointmentStatus, Prescription, PrescriptionStatus, Doctor, TimeSlot,
     AuditLog, ActorType,
     Checklist, ChecklistItem,
 )
@@ -41,18 +41,6 @@ async def _resolve_doctor_id(db: AsyncSession, staff: dict) -> uuid.UUID | None:
         res = await db.execute(select(Doctor.id).where(func.lower(Doctor.email) == staff["email"].lower()))
         return res.scalar_one_or_none()
     return None
-
-
-def _parse_iso_dt(raw: str, end_of_day: bool = False) -> datetime:
-    try:
-        dt = datetime.fromisoformat(raw)
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"Invalid date/datetime format: {raw}")
-    if len(raw) == 10 and end_of_day:
-        dt = datetime.combine(dt.date(), time.max)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
 
 
 async def _fetch_own_appointment(
@@ -84,6 +72,8 @@ async def list_own_appointments(
     from_date: str | None = Query(None, alias="from"),
     to_date: str | None = Query(None, alias="to"),
     status_filter: str | None = Query(None, alias="status"),
+    open_only: bool = False,
+    service: uuid.UUID | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -103,6 +93,12 @@ async def list_own_appointments(
         query = query.where(Appointment.doctor_id == doctor_id_val)
         count_q = count_q.where(Appointment.doctor_id == doctor_id_val)
 
+    if open_only:
+        query = query.where(Appointment.status.notin_(CLOSED))
+        count_q = count_q.where(Appointment.status.notin_(CLOSED))
+    if service:
+        query = query.where(Appointment.clinical_service_id == service)
+        count_q = count_q.where(Appointment.clinical_service_id == service)
     if status_filter:
         try:
             s = AppointmentStatus(status_filter)
@@ -120,7 +116,8 @@ async def list_own_appointments(
         count_q = count_q.where(Appointment.scheduled_at <= dt_to)
 
     total = await db.scalar(count_q)
-    query = query.order_by(Appointment.scheduled_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    order = Appointment.scheduled_at.asc() if open_only or from_date else Appointment.scheduled_at.desc()
+    query = query.order_by(order, Appointment.id).offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     items = [
         AppointmentDoctorOut(
@@ -128,6 +125,10 @@ async def list_own_appointments(
             patient_id=apt.patient_id,
             calendly_event_uuid=apt.calendly_event_uuid,
             scheduled_at=apt.scheduled_at,
+            ends_at=apt.ends_at,
+            intake_state=apt.intake_state,
+            doctor_id=apt.doctor_id,
+            clinical_service_id=apt.clinical_service_id,
             status=apt.status.value,
             warning_sent_at=apt.warning_sent_at,
             reminder_sent_at=apt.reminder_sent_at,
@@ -169,6 +170,10 @@ async def get_own_appointment(
         patient_id=apt.patient_id,
         calendly_event_uuid=apt.calendly_event_uuid,
         scheduled_at=apt.scheduled_at,
+        ends_at=apt.ends_at,
+        intake_state=apt.intake_state,
+        doctor_id=apt.doctor_id,
+        clinical_service_id=apt.clinical_service_id,
         status=apt.status.value,
         warning_sent_at=apt.warning_sent_at,
         reminder_sent_at=apt.reminder_sent_at,
@@ -234,7 +239,7 @@ async def create_prescription(
     apt = await _fetch_own_appointment(
         db, appointment_id, doctor_id_val, is_master=bool(staff.get("is_master")), for_update=True,
     )
-    if apt.status in (AppointmentStatus.AUTO_CANCELLED, AppointmentStatus.CANCELLED_BY_PATIENT):
+    if apt.status in CANCELLED:
         raise HTTPException(status_code=409, detail="Cannot issue prescription for a cancelled appointment")
 
     now = datetime.now(timezone.utc)
@@ -273,7 +278,7 @@ async def create_prescription(
         action="CREATE_PRESCRIPTION",
         entity_type="Prescription",
         entity_id=prescription.id,
-        details={"by": staff["email"], "medication": body.medication_name, "appointment_id": str(apt.id)},
+        details={"by": staff["email"], "appointment_id": str(apt.id)},
     ))
     await db.commit()
     res_rx = await db.execute(
@@ -336,10 +341,15 @@ async def assign_checklist(
 ):
     doctor_id_val = await _resolve_doctor_id(db, staff)
     apt = await _fetch_own_appointment(
-        db, appointment_id, doctor_id_val, is_master=bool(staff.get("is_master")),
+        db, appointment_id, doctor_id_val, is_master=bool(staff.get("is_master")), for_update=True,
     )
-    if apt.status in (AppointmentStatus.AUTO_CANCELLED, AppointmentStatus.CANCELLED_BY_PATIENT):
-        raise HTTPException(status_code=409, detail="Cannot assign checklist to a cancelled appointment")
+    if apt.status in CLOSED:
+        raise HTTPException(409, "Cannot assign a checklist to a closed appointment")
+    if not body.items:
+        raise HTTPException(400, "A checklist needs at least one item")
+    if apt.status == AppointmentStatus.COMPLIANT:
+        apt.status = AppointmentStatus.PENDING_INTAKE
+        apt.intake_state = "pending"
 
     doctor_name = apt.doctor.full_name if apt.doctor else "Your Care Team"
     checklist = Checklist(
@@ -430,13 +440,17 @@ async def create_own_slot(
     if body.end_time <= body.start_time:
         raise HTTPException(status_code=400, detail="end_time must be after start_time")
 
+    await db.scalar(select(Doctor.id).where(Doctor.id == doctor_id_val).with_for_update())
+    if any((body.start_time.second, body.start_time.microsecond, body.end_time.second, body.end_time.microsecond)):
+        raise HTTPException(400, "Publish whole-minute slots only")
     existing = (
         await db.execute(
             select(TimeSlot.id).where(
                 TimeSlot.doctor_id == doctor_id_val,
                 TimeSlot.date == body.date,
-                TimeSlot.start_time == body.start_time,
-            )
+                TimeSlot.start_time < body.end_time,
+                TimeSlot.end_time > body.start_time,
+            ).limit(1)
         )
     ).scalar_one_or_none()
     if existing:

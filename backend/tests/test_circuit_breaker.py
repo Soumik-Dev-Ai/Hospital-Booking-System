@@ -8,14 +8,11 @@ Verifies:
   - Calendly client uses circuit breaker on cancel_event
 """
 import asyncio
-import time
-from unittest.mock import AsyncMock, patch, MagicMock
 
 import pytest
 
-from core.circuit_breaker import CircuitBreaker, gmail_breaker, calendly_breaker
+from core.circuit_breaker import CircuitBreaker
 from core.rate_limiter import RateLimiter
-from starlette.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route

@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -26,8 +26,8 @@ async def get_settings(
             warning_hours_before=settings.warning_hours_before,
             reminder_hours_before=settings.reminder_hours_before,
             compliance_threshold_pct=settings.compliance_threshold_pct,
-            daily_cron_time=settings.daily_cron_time,
-            dry_run_mode=settings.dry_run_mode,
+            daily_cron_time="02:30",
+            dry_run_mode=True,
         )
         db.add(cs)
         await db.flush()
@@ -43,9 +43,9 @@ async def get_settings(
         warning_hours_before=cs.warning_hours_before,
         reminder_hours_before=cs.reminder_hours_before,
         compliance_threshold_pct=cs.compliance_threshold_pct,
-        daily_cron_time=cs.daily_cron_time,
-        dry_run_mode=cs.dry_run_mode,
-        calendly_webhook_ok=True,
+        daily_cron_time="02:30",
+        dry_run_mode=True,
+        calendly_webhook_ok=None,
         gmail_watch_expiration=watch.watch_expiration if watch else None,
     )
 
@@ -69,9 +69,9 @@ async def update_settings(
     if body.compliance_threshold_pct is not None:
         cs.compliance_threshold_pct = body.compliance_threshold_pct
     if body.daily_cron_time is not None:
-        cs.daily_cron_time = body.daily_cron_time
+        cs.daily_cron_time = "02:30"
     if body.dry_run_mode is not None:
-        cs.dry_run_mode = body.dry_run_mode
+        cs.dry_run_mode = True
 
     await db.commit()
     await db.refresh(cs)
@@ -81,8 +81,8 @@ async def update_settings(
         warning_hours_before=cs.warning_hours_before,
         reminder_hours_before=cs.reminder_hours_before,
         compliance_threshold_pct=cs.compliance_threshold_pct,
-        daily_cron_time=cs.daily_cron_time,
-        dry_run_mode=cs.dry_run_mode,
-        calendly_webhook_ok=True,
+        daily_cron_time="02:30",
+        dry_run_mode=True,
+        calendly_webhook_ok=None,
         gmail_watch_expiration=None,
     )

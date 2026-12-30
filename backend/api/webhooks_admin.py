@@ -5,7 +5,6 @@ A failed webhook (Gmail push or Calendly) is stored with its raw_payload in the
 WebhookEvent table. This endpoint lets an admin re-dispatch a failed event for
 re-processing, which is essential for recovering from transient provider failures.
 """
-import asyncio
 import uuid
 from datetime import datetime, timezone
 
@@ -76,9 +75,14 @@ async def replay_webhook(
 
 async def _handle_calendly_replay(db: AsyncSession, event: WebhookEvent) -> None:
     """Re-dispatch a Calendly webhook payload by re-reading it from raw_payload."""
-    from webhooks.calendly import handle_booking_webhook
+    from webhooks.calendly import handle_booking_webhook, _handle_cancellation
     payload = event.raw_payload or {}
-    await handle_booking_webhook(db, payload)
+    if event.event_type == "invitee.canceled":
+        await _handle_cancellation(db, payload, str(event.id))
+    elif event.event_type == "invitee.created":
+        await handle_booking_webhook(db, payload)
+    else:
+        raise ValueError("Unsupported calendar event type")
 
 
 async def _handle_gmail_replay(db: AsyncSession, event: WebhookEvent) -> None:

@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
-from fastapi import HTTPException
 
 from api.export import _csv_safe
 from core.encryption import encrypt_json, encrypt_text

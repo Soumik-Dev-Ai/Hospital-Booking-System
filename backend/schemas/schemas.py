@@ -100,6 +100,10 @@ class PatientOut(BaseModel):
 # --- API Schemas: Appointment ---
 
 class AppointmentOut(BaseModel):
+    doctor_id: UUID | None = None
+    clinical_service_id: UUID | None = None
+    ends_at: datetime | None = None
+    intake_state: str | None = None
     id: UUID
     patient_id: UUID
     calendly_event_uuid: str
@@ -207,16 +211,16 @@ class ClinicSettingsOut(BaseModel):
     compliance_threshold_pct: int
     daily_cron_time: str
     dry_run_mode: bool
-    calendly_webhook_ok: bool = False
+    calendly_webhook_ok: bool | None = None
     gmail_watch_expiration: datetime | None = None
 
     model_config = {"from_attributes": True}
 
 
 class ClinicSettingsUpdate(BaseModel):
-    warning_hours_before: int | None = None
-    reminder_hours_before: int | None = None
-    compliance_threshold_pct: int | None = None
+    warning_hours_before: int | None = Field(None, ge=1, le=168)
+    reminder_hours_before: int | None = Field(None, ge=1, le=168)
+    compliance_threshold_pct: int | None = Field(None, ge=0, le=100)
     daily_cron_time: str | None = None
     dry_run_mode: bool | None = None
 
@@ -535,6 +539,11 @@ class MagicLinkSentResponse(BaseModel):
 # --- Patient appointment (frontend-compatible shape) ---
 
 class PatientAppointmentOut(BaseModel):
+    intake_state: str | None = None
+    doctor_id: UUID | None = None
+    clinical_service_id: UUID | None = None
+    scheduled_at: datetime | None = None
+    clinic_timezone: str | None = None
     id: UUID
     kind: str = "consult"
     title: str
@@ -568,6 +577,7 @@ class ChecklistItemOut(BaseModel):
 
 
 class ChecklistOut(BaseModel):
+    appointment_id: UUID | None = None
     id: UUID
     title: str
     assigned_for: str
@@ -603,6 +613,8 @@ class PatientRegisterRequest(BaseModel):
 
 
 class PatientBookAppointmentRequest(BaseModel):
+    request_id: UUID | None = None
+    slot_id: UUID | None = None
     doctor_id: UUID | None = None
     clinical_service_id: UUID | None = None
     scheduled_date: date
@@ -613,5 +625,6 @@ class PatientBookAppointmentRequest(BaseModel):
 
 
 class PatientRescheduleRequest(BaseModel):
+    slot_id: UUID | None = None
     scheduled_date: date
     time_slot: str

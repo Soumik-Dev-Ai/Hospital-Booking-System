@@ -7,8 +7,8 @@ Condition 1 — Patient Outreach:
   1. 48-hour warning -> urgent email for PENDING_INTAKE appointments ~2 days out
   2. 24-hour reminder -> friendly reminder for already COMPLIANT appointments ~1 day out
 
-Condition 2 — Mailing the Doctor (gated on Day-Of Cancellation):
-  3. The Purge -> cancel today's non-compliant appointments via Calendly
+Condition 2 — Send a review-only briefing:
+  3. Identify incomplete intake for staff review
   4. The Briefing -> email doctor with today's clean schedule + summary
 
 Usage:
@@ -27,20 +27,19 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).parent))
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm import selectinload
 
 from models import (
-    Appointment, AppointmentStatus, Patient, DailyBriefing,
-    AuditLog, ActorType, ClinicSettings, WebhookEvent,
+    Appointment, AppointmentStatus, DailyBriefing,
+    ClinicSettings, WebhookEvent,
 )
 from services.gmail_client import gmail_client
 # Sheets writes happen only in the dedicated jobs/sheets_sync.py step (spec A.3.5).
 from core.database import async_session_factory
 from core.logging import get_logger, correlation_id
 from core.config import settings
-import arq
-from arq.connections import RedisSettings
 from api.lives import broadcast_event
 
 logger = get_logger("cron_enforcement")
@@ -102,6 +101,21 @@ def _to_clinic_local(dt: datetime) -> datetime:
     return utc_dt.astimezone(_clinic_tz())
 
 
+async def _record_delivery(sess, apt, expected, sent_at, **fields):
+    """Do not overwrite cancellation, completion or a new schedule while mail is in flight."""
+    fields["updated_at"] = sent_at
+    changed = await sess.execute(update(Appointment).where(
+        Appointment.id == apt.id, Appointment.status == expected,
+        Appointment.scheduled_at == apt.scheduled_at, Appointment.updated_at == apt.updated_at
+    ).values(**fields).execution_options(synchronize_session=False))
+    if changed.rowcount == 0:
+        await sess.commit()
+        return False
+    for name, value in fields.items():
+        set_committed_value(apt, name, value)
+    return True
+
+
 async def _warning_48h(sess, cs, now_utc: datetime):
     """Pass 1: Full warning window (0h < delta <= warning_hours_before) so daily runs have zero blind spots."""
     window_max = now_utc + timedelta(hours=cs.warning_hours_before)
@@ -115,6 +129,7 @@ async def _warning_48h(sess, cs, now_utc: datetime):
         .where(Appointment.warning_sent_at.is_(None))
     )
     appointments = result.scalars().all()
+    await sess.commit()
     warned = 0
     for apt in appointments:
         patient = apt.patient
@@ -122,7 +137,7 @@ async def _warning_48h(sess, cs, now_utc: datetime):
             continue
 
         sched_local = _to_clinic_local(apt.scheduled_at)
-        deadline_local = _to_clinic_local(apt.scheduled_at - timedelta(hours=cs.warning_hours_before))
+        deadline_local = sched_local
         html_body = _render_template(
             "warning_email.html",
             patient_name=patient.full_name,
@@ -130,18 +145,21 @@ async def _warning_48h(sess, cs, now_utc: datetime):
             deadline_time=deadline_local.strftime("%B %d, %Y at %I:%M %p %Z"),
             clinic_name=settings.clinic_name,
         )
-        await _send_email_limited(
+        receipt = await _send_email_limited(
             gmail_client,
             to=patient.email,
             subject="URGENT: Intake Required for Your Appointment",
             html_body=html_body,
         )
+        if not receipt or receipt == "unconfigured-skipped":
+            continue
         now_sent = datetime.now(timezone.utc)
-        apt.warning_sent_at = now_sent
-        apt.status = AppointmentStatus.WARNED
-        apt.updated_at = now_sent
+        if not await _record_delivery(sess, apt, AppointmentStatus.PENDING_INTAKE, now_sent,
+                                      status=AppointmentStatus.WARNED, warning_sent_at=now_sent):
+            continue
+        await sess.commit()
         warned += 1
-        logger.info("warning_sent", appointment_id=str(apt.id), patient=patient.email)
+        logger.info("warning_sent", appointment_id=str(apt.id))
         await broadcast_event(
             "appointment.warned",
             {
@@ -170,6 +188,7 @@ async def _reminder_24h(sess, cs, now_utc: datetime):
         .where(Appointment.reminder_sent_at.is_(None))
     )
     appointments = result.scalars().all()
+    await sess.commit()
     reminded = 0
     for apt in appointments:
         patient = apt.patient
@@ -183,17 +202,21 @@ async def _reminder_24h(sess, cs, now_utc: datetime):
             appointment_time=sched_local.strftime("%B %d, %Y at %I:%M %p %Z"),
             clinic_name=settings.clinic_name,
         )
-        await _send_email_limited(
+        receipt = await _send_email_limited(
             gmail_client,
             to=patient.email,
             subject=f"Reminder: Your {settings.clinic_name} Appointment Tomorrow",
             html_body=html_body,
         )
+        if not receipt or receipt == "unconfigured-skipped":
+            continue
         now_sent = datetime.now(timezone.utc)
-        apt.reminder_sent_at = now_sent
-        apt.updated_at = now_sent
+        if not await _record_delivery(sess, apt, AppointmentStatus.COMPLIANT, now_sent,
+                                      reminder_sent_at=now_sent):
+            continue
+        await sess.commit()
         reminded += 1
-        logger.info("reminder_sent", appointment_id=str(apt.id), patient=patient.email)
+        logger.info("reminder_sent", appointment_id=str(apt.id))
         await broadcast_event(
             "appointment.reminder_sent",
             {
@@ -210,47 +233,19 @@ async def _reminder_24h(sess, cs, now_utc: datetime):
 
 
 async def _purge_today(sess, cs, today: date, arq_pool) -> dict:
-    """Pass 3: The Purge. Cancel today's non-compliant appointments via Calendly.
-    Excludes NEEDS_MANUAL_REVIEW (a doctor must intervene) and obviously compliant states.
-    Returns {'would_cancel': int, 'actually_cancelled': int} so dry-run counts don't inflate the briefing."""
+    """Phase one is review only, even for existing clinics with dry_run_mode false."""
     day_start, day_end = _clinic_day_window(today)
 
     result = await sess.execute(
         select(Appointment)
+        .where(Appointment.scheduled_at > datetime.now(timezone.utc))
         .where(Appointment.scheduled_at >= day_start)
         .where(Appointment.scheduled_at <= day_end)
         .where(Appointment.status.in_([AppointmentStatus.PENDING_INTAKE, AppointmentStatus.WARNED]))
     )
     appointments = result.scalars().all()
-    would_cancel = 0
-    actually_cancelled = 0
-    for apt in appointments:
-        if cs.dry_run_mode:
-            logger.info(
-                "dry_run_would_purge",
-                appointment_id=str(apt.id),
-                calendly=apt.calendly_event_uuid,
-                current_status=apt.status.value,
-            )
-            would_cancel += 1
-        else:
-            # arq_pool MUST be reachable in live mode — silently failing here is unacceptable.
-            if arq_pool is None:
-                logger.error("purge_skip_no_arq_pool", appointment_id=str(apt.id))
-                continue
-            await arq_pool.enqueue_job(
-                "cancel_appointment_via_calendly",
-                appointment_id=str(apt.id),
-            )
-            actually_cancelled += 1
-
-    logger.info(
-        "purge_pass_complete",
-        would_cancel=would_cancel,
-        actually_cancelled=actually_cancelled,
-        dry_run=cs.dry_run_mode,
-    )
-    return {"would_cancel": would_cancel, "cancelled": actually_cancelled}
+    return {"review_count": len(appointments), "would_cancel": len(appointments) if cs.dry_run_mode else 0,
+            "cancelled": 0}
 
 
 async def _compile_briefing(sess, today: date, warned: int, reminded: int, purge: dict):
@@ -267,12 +262,14 @@ async def _compile_briefing(sess, today: date, warned: int, reminded: int, purge
     schedule_lines = []
     needs_attention = []
     for apt in today_appointments:
-        if apt.status == AppointmentStatus.NEEDS_MANUAL_REVIEW:
+        if apt.status in (AppointmentStatus.NEEDS_MANUAL_REVIEW, AppointmentStatus.PENDING_INTAKE,
+                          AppointmentStatus.WARNED) and _to_clinic_local(apt.scheduled_at) > datetime.now(ZoneInfo(settings.clinic_timezone)):
             needs_attention.append(apt)
         status_label = {
             AppointmentStatus.COMPLIANT: "[OK]      ",
             AppointmentStatus.PENDING_INTAKE: "[PENDING] ",
             AppointmentStatus.WARNED: "[WARNED]  ",
+            AppointmentStatus.CANCELLED_BY_STAFF: "[STAFF-CANCEL]",
             AppointmentStatus.AUTO_CANCELLED: "[CANCEL]  ",
             AppointmentStatus.CANCELLED_BY_PATIENT: "[CNCLD-PX]",
             AppointmentStatus.NEEDS_MANUAL_REVIEW: "[REVIEW!] ",
@@ -286,7 +283,7 @@ async def _compile_briefing(sess, today: date, warned: int, reminded: int, purge
         schedule_lines.append(line)
 
     review_lines = [
-        f"  ! {_to_clinic_local(apt.scheduled_at).strftime('%H:%M %Z')} - {apt.patient.full_name if apt.patient else '?'} — AI parse failed, awaiting doctor review"
+        f"  ! {_to_clinic_local(apt.scheduled_at).strftime('%H:%M %Z')} - {apt.patient.full_name if apt.patient else '?'} — Review intake with patient. No automatic cancellation."
         for apt in needs_attention
     ]
 
@@ -301,7 +298,7 @@ async def _compile_briefing(sess, today: date, warned: int, reminded: int, purge
         "appointments": schedule_lines,
         "warned_count": warned,
         "reminded_count": reminded,
-        "would_cancel_count": purge.get("would_cancel", 0),
+        "would_cancel_count": purge.get("review_count", 0),
         "cancelled_count": purge.get("cancelled", 0),
         "needs_review": review_lines,
         "stuck_webhooks": stuck_lines,
@@ -335,20 +332,23 @@ async def _send_briefing(sess, content: dict, cs, today: date, sheet_url: str | 
         reminded_count=content["reminded_count"],
         cancelled_count=content["cancelled_count"],
         would_cancel_count=content.get("would_cancel_count", 0),
-        dry_run_mode=cs.dry_run_mode,
+        dry_run_mode=True,
         stuck_webhooks="\n".join(content.get("stuck_webhooks", [])),
         needs_review="\n".join(content.get("needs_review", [])),
         sheet_section=sheet_section,
     )
 
+    # End the read-only briefing lookup before contacting the provider.
+    await sess.rollback()
     sent_at: datetime | None = None
     try:
-        await gmail_client.send_email(
+        receipt = await gmail_client.send_email(
             to=settings.doctor_email,
             subject=f"Daily Briefing — {today.strftime('%B %d, %Y')}{subject_suffix}",
             html_body=html_body,
         )
-        sent_at = datetime.now(timezone.utc)
+        if receipt and receipt != "unconfigured-skipped":
+            sent_at = datetime.now(timezone.utc)
     except Exception as mail_err:
         logger.error("doctor_briefing_email_failed", error=str(mail_err))
 
@@ -388,6 +388,7 @@ async def run_enforcement():
 
     async with async_session_factory() as sess:
         cs = await get_clinic_settings(sess)
+        await sess.commit()
 
         # Single point of truth for "today" — clinic-local.
         # Date arithmetic throughout this run uses clinic tz. Windows used in queries are
@@ -396,14 +397,8 @@ async def run_enforcement():
         now_utc = datetime.now(timezone.utc)
         logger.info("cron_enforcement_run_context", today_clinic=today.isoformat(), now_utc=now_utc.isoformat())
 
-        arq_pool = None
-        try:
-            arq_pool = await arq.create_pool(RedisSettings.from_dsn(settings.redis_url))
-        except Exception as e:
-            logger.error("arq_pool_create_failed", error=str(e))
-            if not cs.dry_run_mode:
-                logger.error("cron_abort_no_redis_in_live_mode")
-                raise RuntimeError("Redis queue unreachable and dry_run disabled — refusing to run")
+        from services.booking_delivery import retry_due
+        await retry_due()
 
         # Run warning and reminder passes concurrently with independent AsyncSessions
         async with async_session_factory() as warn_sess, async_session_factory() as rem_sess:
@@ -413,7 +408,7 @@ async def run_enforcement():
             await warn_sess.commit()
             await rem_sess.commit()
 
-        purge = await _purge_today(sess, cs, today, arq_pool)
+        purge = await _purge_today(sess, cs, today, None)
         await sess.commit()
 
         # ---- Step 4: Google Sheets Sync (spec A.3.5) — MUST complete (or fail
@@ -446,20 +441,20 @@ async def run_enforcement():
             reminded=reminded,
             would_cancel=purge.get("would_cancel", 0),
             actually_cancelled=purge.get("cancelled", 0),
-            dry_run=cs.dry_run_mode,
+            dry_run=True,
         )
 
+        from core.readiness import heartbeat
+        await heartbeat("daily", {"sheets_ok": sheets_sync_ok})
         await broadcast_event("cron.completed", {
             "correlation_id": cid,
             "warned": warned,
             "reminded": reminded,
             "would_cancel": purge.get("would_cancel", 0),
             "actually_cancelled": purge.get("cancelled", 0),
-            "dry_run": cs.dry_run_mode,
+            "dry_run": True,
         })
 
-        if arq_pool:
-            await arq_pool.close()
 
 
 if __name__ == "__main__":

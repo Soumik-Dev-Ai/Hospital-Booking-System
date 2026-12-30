@@ -5,7 +5,6 @@ DailyBriefing.date) and that the source code's structure guarantees purge-before
 """
 import re
 from pathlib import Path
-from datetime import date
 
 
 class TestBriefingIdempotency:

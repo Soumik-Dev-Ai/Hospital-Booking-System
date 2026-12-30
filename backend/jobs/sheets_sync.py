@@ -1,8 +1,10 @@
 """jobs/sheets_sync.py — Cron-only Google Sheets sync with month-rollover support."""
+
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
-from sqlalchemy.orm import selectinload
+from sqlalchemy import select, tuple_
+from core.readiness import heartbeat
+from models.models import JobState
 
 from core.database import async_session_factory
 from core.logging import get_logger
@@ -17,61 +19,58 @@ logger = get_logger("jobs.sheets_sync")
 async def run_sync_and_return_url() -> str | None:
     """Sync recent and upcoming appointments into per-month spreadsheets under flock."""
     if not sheets_client.configured:
-        set_sheets_sync_state(True, None)
         return None
 
     try:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
-        async with async_session_factory() as sess:
-            appts = (
-                await sess.execute(
-                    select(Appointment)
-                    .options(
-                        selectinload(Appointment.patient),
-                        selectinload(Appointment.intake_submission),
-                    )
-                    .where(Appointment.scheduled_at >= cutoff)
-                    .order_by(Appointment.scheduled_at.asc())
-                )
-            ).scalars().all()
-
-        rows = []
-        for apt in appts:
-            intake = apt.intake_submission
-            rows.append({
-                "ref_code": apt.ref_code,
-                "appointment_id": str(apt.id),
-                "patient_name": apt.patient.full_name if apt.patient else "",
-                "patient_email": apt.patient.email if apt.patient else "",
-                "patient_phone": apt.patient.phone if apt.patient else None,
-                "calendly_event_uuid": apt.calendly_event_uuid,
-                "scheduled_at": apt.scheduled_at,
-                "status": apt.status.value,
-                "warning_sent_at": apt.warning_sent_at,
-                "reminder_sent_at": apt.reminder_sent_at,
-                "auto_cancelled_at": apt.auto_cancelled_at,
-                "override_reason": apt.override_reason,
-                "created_at": apt.created_at,
-                "updated_at": apt.updated_at,
-                "ai_provider": intake.ai_provider if intake else None,
-                "ai_model": intake.ai_model_version if intake else None,
-                "completeness_score": intake.completeness_score if intake else None,
-                "summary_link": intake.summary_doc_url if intake else None,
-            })
-
         async with sheets_write_lock():
-            now_utc = datetime.now(timezone.utc)
-            if not rows:
-                url = await sheets_client.get_public_url(now_utc)
-            else:
+            now = datetime.now(timezone.utc)
+            async with async_session_factory() as sess:
+                state = await sess.get(JobState, "sheets")
+            # Overlap the last window for transactions in flight at the previous cutoff.
+            since = state.stamp - timedelta(minutes=5) if state else None
+            cursor = None
+            url = None
+            total = 0
+            while True:
+                query = select(Appointment).where(Appointment.updated_at <= now)
+                if since:
+                    query = query.where(Appointment.updated_at >= since)
+                else:
+                    query = query.where(Appointment.scheduled_at >= now - timedelta(days=7))
+                if cursor:
+                    query = query.where(tuple_(Appointment.updated_at, Appointment.id) > cursor)
+                async with async_session_factory() as sess:
+                    appts = (
+                        await sess.scalars(query.order_by(Appointment.updated_at, Appointment.id).limit(100))
+                    ).all()
+                if not appts:
+                    break
+                rows = [
+                    dict(
+                        ref_code=a.ref_code,
+                        appointment_id=str(a.id),
+                        scheduled_at=a.scheduled_at,
+                        status=a.status.value,
+                        warning_sent_at=a.warning_sent_at,
+                        reminder_sent_at=a.reminder_sent_at,
+                        auto_cancelled_at=a.auto_cancelled_at,
+                        created_at=a.created_at,
+                        updated_at=a.updated_at,
+                    )
+                    for a in appts
+                ]
                 urls = await sheets_client.sync_appointments_by_month(rows)
-                current_fname = _filename_for(now_utc)
-                url = urls.get(current_fname) or next(iter(urls.values()), None)
-                if url is None:
-                    raise RuntimeError("Failed to write appointment rows to Google Sheets")
+                if not all(urls.get(_filename_for(row["scheduled_at"])) for row in rows):
+                    raise RuntimeError("Incomplete monthly sync")
+                url = urls.get(_filename_for(now)) or url or next(iter(urls.values()))
+                total += len(rows)
+                cursor = (appts[-1].updated_at, appts[-1].id)
+            if not url:
+                url = await sheets_client.get_public_url(now)
+            await heartbeat("sheets", {"rows": total}, async_session_factory, now)
 
         set_sheets_sync_state(True, None)
-        logger.info("sheets_sync_job_ok", row_count=len(rows), url=url)
+        logger.info("sheets_sync_job_ok", row_count=total)
         return url
     except Exception as exc:
         set_sheets_sync_state(False, str(exc))

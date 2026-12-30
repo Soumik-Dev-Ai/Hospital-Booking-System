@@ -28,7 +28,7 @@ async def list_patients(
         count_query = count_query.where(filter_clause)
 
     total = await db.scalar(count_query)
-    query = query.order_by(Patient.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    query = query.order_by(Patient.created_at.desc(), Patient.id).offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     items = [PatientOut.model_validate(p) for p in result.scalars().all()]
 

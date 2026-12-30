@@ -2,15 +2,11 @@
 
 Uses respx to mock outbound Calendly calls and a mocked AsyncSession to isolate the handler from DB.
 """
-import json
-import uuid
-from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
-from models import Appointment, AppointmentStatus, Patient, WebhookEvent
 
 
 class TestCalendlyWebhookDedupe:
@@ -21,13 +17,12 @@ class TestCalendlyWebhookDedupe:
     async def test_duplicate_event_uuid_is_ignored(self, mock_gmail_client, mock_arq_pool):
         from webhooks.calendly import calendly_webhook
 
-        event_uuid = "evt-abc-123"
         request = MagicMock()
         request.headers = {
             "Calendly-Webhook-Signature": "v1=fake",
             "Calendly-Webhook-Timestamp": "1700000000",
         }
-        request.body = AsyncMock(return_value=b'{"event":"invitee.created","payload":{}}')
+        request.body = AsyncMock(return_value=b'{"event":"invitee.created","payload":{"event_uuid":"evt-abc-123"}}')
 
         sess = MagicMock()
         # Simulate existing WebhookEvent found by dedupe_key

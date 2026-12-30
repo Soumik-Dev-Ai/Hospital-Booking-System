@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from models import Patient, Prescription, Appointment
+from models import Patient, Prescription
 from schemas.schemas import AppointmentCompleteRequest
 
 

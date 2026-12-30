@@ -1,14 +1,24 @@
 """Tests for API routes."""
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
-from datetime import datetime, timezone, timedelta
-from uuid import uuid4
 
 from main import app
-from database.models import User, Doctor, Appointment, UserRole, AppointmentStatus
-from api.auth import hash_password
+from models import StaffUser, StaffRole, Doctor
+from core.security import hash_password
+import pytest_asyncio
+
+@pytest_asyncio.fixture
+async def db_session():
+    from core.database import Base
+    from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+    engine = create_async_engine("sqlite+aiosqlite://")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with AsyncSession(engine, expire_on_commit=False) as db:
+        yield db
+    await engine.dispose()
+
 
 
 @pytest.fixture
@@ -31,11 +41,11 @@ def client(db_session):
 @pytest.fixture
 def sample_user():
     """Create a sample user."""
-    return User(
+    return StaffUser(
         email="test@example.com",
-        hashed_password=hash_password("TestPass123"),
+        password_hash=hash_password("TestPass123"),
         full_name="Test User",
-        role=UserRole.ROLE_PATIENT,
+        role=StaffRole.ADMIN,
     )
 
 
@@ -57,7 +67,7 @@ class TestAuthEndpoints:
         assert response.status_code == 200
         data = response.json()
         assert "access_token" in data
-        assert data["role"] == "ROLE_PATIENT"
+        assert data["role"] == "admin"
         assert data["full_name"] == "Test User"
 
     def test_login_invalid_password(self, client, sample_user, db_session):
@@ -76,33 +86,18 @@ class TestAuthEndpoints:
         )
         assert response.status_code == 401
 
-    def test_forgot_password_existing(self, client, sample_user, db_session):
-        db_session.add(sample_user)
-
-        response = client.post(
-            "/api/v1/auth/forgot-password",
-            json={"email": "test@example.com"},
-        )
-        assert response.status_code == 200
-        assert "message" in response.json()
-
-    def test_forgot_password_nonexistent(self, client):
-        response = client.post(
-            "/api/v1/auth/forgot-password",
-            json={"email": "nonexistent@example.com"},
-        )
-        assert response.status_code == 200
-        # Same response to prevent email enumeration
+    @pytest.mark.parametrize("email", ["test@example.com", "nonexistent@example.com"])
+    def test_retired_recovery(self, client, email):
+        assert client.post("/api/v1/auth/forgot-password", json={"email": email}).status_code == 410
 
 
 class TestPublicEndpoints:
     @pytest.mark.asyncio
     async def test_get_free_slots(self, client, db_session):
-        from database.models import Doctor
 
         doctor = Doctor(
-            user_id=uuid4(),
-            specialization="General Practice",
+            email="free@example.com", full_name="Example",
+            specialty="General Practice",
         )
         db_session.add(doctor)
         await db_session.commit()
@@ -112,8 +107,7 @@ class TestPublicEndpoints:
         assert response.status_code == 200
         slots = response.json()
         assert isinstance(slots, list)
-        # Should return up to 3 mock slots
-        assert len(slots) <= 3
+        assert slots == []
 
 
 class TestAdminEndpoints:

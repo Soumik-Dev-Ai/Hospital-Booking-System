@@ -1,7 +1,6 @@
 """Tests for database models."""
 
 import pytest
-from sqlalchemy import select
 from uuid import uuid4
 
 from database.models import (
@@ -10,8 +9,6 @@ from database.models import (
     Appointment,
     ServiceRecord,
     Checklist,
-    TimeSlot,
-    QuarantinedUser,
     UserRole,
     AppointmentStatus,
     ServiceType,

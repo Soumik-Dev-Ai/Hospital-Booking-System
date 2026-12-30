@@ -1,4 +1,4 @@
-from datetime import datetime, timezone, date, timedelta
+from datetime import datetime, timezone, timedelta
 import uuid
 
 from fastapi import APIRouter, Depends, Query
@@ -10,7 +10,7 @@ from core.security import require_admin
 from core.logging import get_logger
 from core.config import settings
 from models import (
-    Appointment, AppointmentStatus, Patient, GmailWatchState, DailyBriefing,
+    Appointment, AppointmentStatus, GmailWatchState, DailyBriefing,
 )
 from schemas.schemas import DashboardTodayOut, AppointmentOut
 
@@ -99,7 +99,7 @@ async def dashboard_stats(
     total_appts = await db.scalar(select(func.count()).select_from(base.subquery()))
     compliant = base.where(Appointment.status == AppointmentStatus.COMPLIANT)
     compliant_count = await db.scalar(select(func.count()).select_from(compliant.subquery()))
-    cancelled = base.where(Appointment.status == AppointmentStatus.AUTO_CANCELLED)
+    cancelled = base.where(Appointment.status.in_([AppointmentStatus.AUTO_CANCELLED, AppointmentStatus.CANCELLED_BY_PATIENT, AppointmentStatus.CANCELLED_BY_STAFF]))
     cancelled_count = await db.scalar(select(func.count()).select_from(cancelled.subquery()))
 
     return {

@@ -1,11 +1,13 @@
 import uuid
-from datetime import datetime, time, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 
+from services.scheduling import CANCELLED as _TERMINAL_CANCELLED, cancel, parse_filter as _parse_iso_dt
+from services.booking_delivery import deliver
 from api.lives import broadcast_event
 
 from core.config import settings
@@ -14,7 +16,6 @@ from core.encryption import decrypt_text, encrypt_text
 from core.security import get_current_staff
 from core.sheets_lock import sheets_write_lock
 from core.logging import get_logger
-from services.calendar_client import calendar_client
 from models import (
     Appointment, AppointmentStatus, AuditLog, ActorType,
     Patient, Prescription, PrescriptionStatus,
@@ -29,20 +30,6 @@ from schemas.schemas import (
 router = APIRouter(prefix="/api/appointments", tags=["appointments"])
 logger = get_logger("api.appointments")
 
-_TERMINAL_CANCELLED = {AppointmentStatus.AUTO_CANCELLED, AppointmentStatus.CANCELLED_BY_PATIENT}
-
-
-def _parse_iso_dt(value: str, *, end_of_day: bool = False) -> datetime:
-    raw = value.strip()
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"Invalid ISO date/datetime: {value}")
-    if end_of_day and len(raw) == 10:
-        dt = datetime.combine(dt.date(), time(23, 59, 59, 999999), tzinfo=timezone.utc)
-    elif dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
 
 
 def _staff_actor(staff: dict) -> ActorType:
@@ -97,7 +84,7 @@ async def list_appointments(
         count_query = count_query.where(Appointment.scheduled_at <= dt_to)
 
     total = await db.scalar(count_query)
-    query = query.order_by(Appointment.scheduled_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    query = query.order_by(Appointment.scheduled_at.desc(), Appointment.id).offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     items = [AppointmentOut.model_validate(a) for a in result.scalars().all()]
 
@@ -134,6 +121,10 @@ async def get_appointment(
         patient_id=apt.patient_id,
         calendly_event_uuid=apt.calendly_event_uuid,
         scheduled_at=apt.scheduled_at,
+        ends_at=apt.ends_at,
+        intake_state=apt.intake_state,
+        doctor_id=apt.doctor_id,
+        clinical_service_id=apt.clinical_service_id,
         status=apt.status.value,
         warning_sent_at=apt.warning_sent_at,
         reminder_sent_at=apt.reminder_sent_at,
@@ -165,6 +156,7 @@ async def override_appointment(
         raise HTTPException(status_code=409, detail=f"Cannot override appointment in status {apt.status.value}")
 
     if body.action == "mark_compliant":
+        apt.intake_state = "complete"
         apt.status = AppointmentStatus.COMPLIANT
         apt.overridden_by_doctor_at = datetime.now(timezone.utc)
         apt.override_reason = body.reason
@@ -206,20 +198,12 @@ async def force_cancel(
     if apt.status == AppointmentStatus.COMPLETED:
         raise HTTPException(status_code=409, detail="Cannot cancel a completed appointment")
 
-    apt.status = AppointmentStatus.CANCELLED_BY_PATIENT
-    apt.updated_at = datetime.now(timezone.utc)
-    audit = AuditLog(
-        id=uuid.uuid4(),
-        actor_type=_staff_actor(staff),
-        action="FORCE_CANCEL",
-        entity_type="Appointment",
-        entity_id=apt.id,
-        details={"by": staff["email"]},
-    )
-    db.add(audit)
+    await cancel(db, apt, _staff_actor(staff), staff["email"])
     await db.commit()
-    if apt.calendly_event_uuid and apt.calendly_event_uuid.startswith("gcal:"):
-        await calendar_client.delete_event(apt.calendly_event_uuid)
+    await deliver(db, apt.id)
+    await broadcast_event("appointment.cancelled", {"appointment_id": str(apt.id)},
+                          doctor_id=str(apt.doctor_id) if apt.doctor_id else None,
+                          patient_email=await db.scalar(select(Patient.email).where(Patient.id == apt.patient_id)))
     return {"status": "ok"}
 
 
@@ -312,6 +296,10 @@ async def complete_appointment(
     )
 
     # ---- 4. Set status + audit ----
+    from models import ServiceRecord, ServiceRecordStatus
+    record = await db.scalar(select(ServiceRecord).where(ServiceRecord.appointment_id == apt.id))
+    if record and record.status == ServiceRecordStatus.BOOKED:
+        record.status = ServiceRecordStatus.PENDING_RESULTS
     apt.status = AppointmentStatus.COMPLETED
     apt.updated_at = now
     intake = apt.intake_submission
