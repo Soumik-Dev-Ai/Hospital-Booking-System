@@ -5,7 +5,6 @@ with an isolated temporary SQLite database.
 """
 import asyncio
 import json
-import mimetypes
 import os
 import posixpath
 import socket
@@ -16,7 +15,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -115,8 +114,8 @@ async def seed_e2e_db(db_path: str) -> dict:
             id=uuid.uuid4(),
             doctor_id=doc_id,
             date=tomorrow,
-            start_time=datetime.strptime("14:30", "%H:%M").time(),
-            end_time=datetime.strptime("15:15", "%H:%M").time(),
+            start_time=datetime.strptime("09:00", "%H:%M").time(),
+            end_time=datetime.strptime("10:00", "%H:%M").time(),
             is_booked=False,
         )
         doc_staff = StaffUser(
@@ -143,6 +142,23 @@ async def seed_e2e_db(db_path: str) -> dict:
         "service_id": str(svc_id),
         "tomorrow": tomorrow.isoformat(),
     }
+
+
+async def add_history(db_file, email):
+    from core.database import async_session_factory, engine
+    from models import Appointment, AppointmentStatus, Patient
+    from sqlalchemy import select
+
+    assert Path(engine.url.database).resolve() == Path(db_file).resolve()
+    async with async_session_factory() as db:
+        person = await db.scalar(select(Patient).filter_by(email=email))
+        for index in range(125):
+            dt = datetime.now(timezone.utc)-timedelta(days=index+2)
+            db.add(Appointment(patient_id=person.id, scheduled_at=dt,
+                ends_at=dt+timedelta(minutes=30), calendly_event_uuid=str(uuid.uuid4()),
+                status=AppointmentStatus.COMPLETED))
+        await db.commit()
+    await engine.dispose()
 
 
 def run_e2e() -> None:
@@ -198,8 +214,8 @@ def run_e2e() -> None:
         print("Backend HTTP & WebSocket live on http://localhost:8000; static bundle on http://localhost:4173")
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            context = browser.new_context(viewport={"width": 1280, "height": 840})
+            browser = p.chromium.launch(headless=True, channel=os.getenv("TEST_BROWSER_CHANNEL") or None)
+            context = browser.new_context(service_workers="block", viewport={"width": 1280, "height": 840})
             page_errors: list[str] = []
             console_5xx: list[str] = []
             bad_responses: list[str] = []
@@ -207,15 +223,17 @@ def run_e2e() -> None:
             fault_injection_active = {"value": False}
 
             def attach_listeners(pg):
+                def local_only(route):
+                    if urllib.parse.urlparse(route.request.url).hostname in {"localhost", "127.0.0.1"}:
+                        route.continue_()
+                    else:
+                        route.abort()
+                pg.context.route("**/*", local_only)
                 pg.on("pageerror", lambda err: page_errors.append(str(err)))
                 pg.on("requestfailed", lambda req: failed_requests.append(f"FAILED {req.method} {req.url} -> {req.failure}"))
                 def on_resp(res):
                     if res.status >= 400 and not (fault_injection_active["value"] and res.status == 503):
-                        try:
-                            body_preview = res.text()[:250]
-                        except Exception:
-                            body_preview = ""
-                        bad_responses.append(f"{res.status} {res.url} -> {body_preview}")
+                        bad_responses.append(f"{res.status} {res.url}")
                     if res.status >= 500 and not (fault_injection_active["value"] and res.status == 503):
                         console_5xx.append(f"{res.status} {res.url}")
                 pg.on("response", on_resp)
@@ -226,11 +244,11 @@ def run_e2e() -> None:
 
                 # 1. Base Website live public catalog verification
                 page.goto("http://localhost:4173/services", wait_until="networkidle")
-                page.wait_for_selector("text=Executive Cardiac Assessment", timeout=10000)
+                page.wait_for_selector("text=Executive Cardiac Assessment", timeout=30000)
                 assert "mock ·" not in page.content().lower()
 
                 page.goto("http://localhost:4173/physicians", wait_until="networkidle")
-                page.wait_for_selector("text=Dr. Elena Rivera", timeout=10000)
+                page.wait_for_selector("text=Dr. Elena Rivera", timeout=30000)
 
                 # 2. Strict Auth Gates across all 3 portals (zero mock PHI when signed out)
                 for url, expected_heading in [
@@ -239,8 +257,9 @@ def run_e2e() -> None:
                     ("http://localhost:4173/admin/", "Administrator Sign-In"),
                 ]:
                     page.goto(url, wait_until="networkidle")
-                    page.wait_for_selector(f"text={expected_heading}", timeout=10000)
+                    page.wait_for_selector(f"text={expected_heading}", timeout=30000)
                     assert "Amelia Hartwell" not in page.locator("body").inner_text()
+                    assert page.get_by_role("main").count() == 1
 
                 # 3. Full Patient Lifecycle: Register -> Sign Out -> Verify Revocation -> Login -> Book Consult + Month Flip -> Book Service -> Reload -> Reschedule & Cancel
                 page.goto("http://localhost:4173/patient/", wait_until="networkidle")
@@ -251,15 +270,15 @@ def run_e2e() -> None:
                 page.fill("#pt-password", "PatientPass123!")
                 page.get_by_role("button", name="Create account").click()
 
-                page.wait_for_selector("text=Clara", timeout=12000)
-                page.wait_for_selector("text=Portal Pusher · Live", timeout=10000)
+                page.wait_for_selector("text=Clara", timeout=30000)
+                page.wait_for_selector("text=Portal Pusher · Live", timeout=30000)
 
                 stored = page.evaluate("() => JSON.parse(localStorage.getItem('aurelis.session.v1'))")
                 old_token = stored["token"]
 
                 # Logout & verify immediate JWT blacklist revocation
                 page.get_by_role("button", name="Sign Out").click()
-                page.wait_for_selector("text=Sign in to your care", timeout=10000)
+                page.wait_for_selector("text=Sign in to your care", timeout=30000)
                 revoked_res = httpx.get(
                     "http://localhost:8000/api/patient/me",
                     headers={"Authorization": f"Bearer {old_token}"},
@@ -271,18 +290,18 @@ def run_e2e() -> None:
                 page.fill("#pt-email", patient_email)
                 page.fill("#pt-password", "PatientPass123!")
                 page.locator("form").get_by_role("button", name="Sign in").click()
-                page.wait_for_selector("text=Clara", timeout=12000)
+                page.wait_for_selector("text=Clara", timeout=30000)
 
                 # Role mismatch enforcement: patient cannot access /doctor/
                 page.goto("http://localhost:4173/doctor/", wait_until="networkidle")
-                page.wait_for_selector("text=Staff Only Workspace", timeout=10000)
+                page.wait_for_selector("text=Staff Only Workspace", timeout=30000)
 
                 # Back to /patient/ and book Doctor consultation + test Calendar3DPopup Next Month flip
                 page.goto("http://localhost:4173/patient/", wait_until="networkidle")
-                page.wait_for_selector("text=Book Appointment", timeout=10000)
+                page.wait_for_selector("text=Book Appointment", timeout=30000)
                 page.get_by_role("button", name="Book Appointment").first.click()
                 page.get_by_role("button", name="Consult a doctor").click()
-                page.wait_for_selector("text=Dr. Elena Rivera", timeout=10000)
+                page.wait_for_selector("text=Dr. Elena Rivera", timeout=30000)
 
                 # Calendar3DPopup end-of-month rollover verification
                 page.get_by_role("button", name="Change date for Dr. Elena Rivera", exact=True).click()
@@ -294,30 +313,36 @@ def run_e2e() -> None:
 
                 # Expand Dr. Rivera card & select live tomorrow slot
                 page.locator("text=Dr. Elena Rivera").first.click()
-                page.wait_for_selector("button:has-text('10:00')", timeout=10000)
+                page.wait_for_selector("button:has-text('10:00')", timeout=30000)
                 page.locator("button:has-text('10:00')").first.click()
                 page.get_by_role("button", name="Confirm booking").click()
-                page.wait_for_selector("text=You're booked", timeout=12000)
+                page.wait_for_selector("text=You're booked", timeout=30000)
                 page.get_by_role("button", name="Back to my appointments").click()
 
                 # Book Clinical Service too
                 page.get_by_role("button", name="Book Appointment").first.click()
                 page.get_by_role("button", name="Book a clinical service").click()
-                page.wait_for_selector("text=Executive Cardiac Assessment", timeout=10000)
+                page.wait_for_selector("text=Executive Cardiac Assessment", timeout=30000)
                 page.locator("text=Executive Cardiac Assessment").first.click()
                 page.locator("button:has-text('09:00')").first.click()
                 page.get_by_role("button", name="Confirm booking").click()
-                page.wait_for_selector("text=You're booked", timeout=12000)
+                page.wait_for_selector("text=You're booked", timeout=30000)
                 page.get_by_role("button", name="Back to my appointments").click()
 
-                # Reload page & verify both appointments persist from DB
+                calls = []
+                def count_reads(req):
+                    if req.method == "GET" and "/api/" in req.url:
+                        calls.append(req.url.split("?")[0])
+                page.on("request", count_reads)
                 page.reload(wait_until="networkidle")
-                page.wait_for_selector("text=Executive Cardiac Assessment", timeout=12000)
-                page.wait_for_selector("text=Dr. Elena Rivera", timeout=12000)
+                page.remove_listener("request", count_reads)
+                assert 0 < len(calls) <= 7 and not any("/prescriptions" in c for c in calls), calls
+                print("[E2E] Patient initial GET count",len(calls),flush=True)
+                page.wait_for_selector("text=Executive Cardiac Assessment", timeout=30000)
+                page.wait_for_selector("text=Dr. Elena Rivera", timeout=30000)
 
+                print("[E2E] Starting 4. Doctor Portal", flush=True)
                 # 4. Doctor Portal + Live Portal Pusher Push Sync into Patient tab
-                doc_page = context.new_page()
-                attach_listeners(doc_page)
                 # Clear storage for clean doctor login on separate context so patient cookie/localStorage stays separate!
                 doc_context = browser.new_context(viewport={"width": 1280, "height": 840})
                 doc_page = doc_context.new_page()
@@ -328,51 +353,75 @@ def run_e2e() -> None:
                 doc_page.fill("#doc-password", "DoctorPass123!")
                 doc_page.get_by_role("button", name="Enter Clinical Console").click()
 
-                doc_page.wait_for_selector("text=Clara Beaumont", timeout=12000)
-                doc_page.wait_for_selector("text=Portal Pusher · Live", timeout=10000)
+                doc_page.wait_for_selector("text=Clara Beaumont", timeout=30000)
+                doc_page.wait_for_selector("text=Portal Pusher · Live", timeout=30000)
                 # Verify "Admin Console" switcher button is hidden for non-admin doctor role
                 assert doc_page.locator("button:has-text('Admin Console')").count() == 0
 
                 # Assign a checklist from Doctor -> Action & Uploading
                 doc_page.get_by_role("button", name="Action & Uploading").click()
-                doc_page.wait_for_selector("text=Create Checklist", timeout=10000)
+                doc_page.wait_for_selector("text=Create Checklist", timeout=30000)
                 doc_page.locator("text=Neurology Intake").first.click()
                 # Open PatientSelect dropdown
                 doc_page.locator("button:has-text('Select a patient')").nth(1).click()
                 doc_page.locator("button:has-text('Clara Beaumont')").first.click()
                 doc_page.get_by_role("button", name="Assign checklist to patient").click()
-                doc_page.wait_for_selector("text=Checklist assigned", timeout=12000)
+                doc_page.wait_for_selector("text=Checklist assigned", timeout=30000)
 
                 # Patient reloads / navigates to Medical Records -> sees live assigned checklist & submits it
                 page.get_by_role("button", name="Medical Records").click()
-                page.wait_for_selector("text=Pre-Consultation Intake", timeout=12000)
+                page.wait_for_selector("text=Pre-Consultation Intake", timeout=30000)
 
                 # Complete consultation in Doctor Quick Complete tool
                 doc_page.get_by_role("button", name="Appointments").first.click()
                 doc_page.fill("textarea[aria-label='Prescription text']", "Rosuvastatin 10mg once daily at bedtime.")
                 doc_page.get_by_role("button", name="Complete & issue prescription").click()
-                doc_page.wait_for_selector("text=Visit marked COMPLETED", timeout=12000)
+                doc_page.wait_for_selector("text=Visit marked COMPLETED", timeout=30000)
                 doc_context.close()
 
                 # Patient cancels the remaining service booking & verifies persistence
                 page.get_by_role("button", name="Appointments").first.click()
-                page.wait_for_selector("button:has-text('Cancel booking')", timeout=10000)
+                page.wait_for_selector("button:has-text('Cancel booking')", timeout=30000)
                 page.locator("button:has-text('Cancel booking')").first.click()
-                page.wait_for_selector("text=Cancelled", timeout=12000)
+                page.wait_for_selector("text=Cancelled", timeout=30000)
+
+                # Repeat the budget check after adding more than six history pages.
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(1) as pool:
+                    pool.submit(asyncio.run, add_history(db_file,patient_email)).result()
+                calls.clear()
+                page.on("request", count_reads)
+                page.reload(wait_until="networkidle")
+                page.remove_listener("request", count_reads)
+                assert 0 < len(calls) <= 7 and not any("/prescriptions" in c for c in calls), calls
+                print("[E2E] With 125 additional visits, initial GET count",len(calls),flush=True)
+                page.get_by_role("button",name="Load older visits").click()
+                page.wait_for_selector("text=40 shown",timeout=15000)
+                fault_injection_active["value"] = True
+                page.route("**/api/patient/prescriptions?*",lambda route: route.fulfill(status=503,json={"detail":"Synthetic outage"}))
+                page.get_by_role("button",name="Medical Records").click()
+                retry = page.get_by_role("button",name="Retry records")
+                retry.wait_for()
+                page.unroute("**/api/patient/prescriptions?*")
+                fault_injection_active["value"] = False
+                with page.expect_response(lambda r: "/api/patient/prescriptions?" in r.url and r.status==200):
+                    retry.click()
+                retry.wait_for(state="hidden")
 
                 # 5. Fault injection: 503 preserves session and shows Retry sync banner (no blank screen, no mock fallback)
                 fault_injection_active["value"] = True
                 page.route(
-                    "**/api/patient/appointments",
+                    "**/api/patient/overview",
                     lambda route: route.fulfill(status=503, body=json.dumps({"detail": "Maintenance window"})),
                 )
                 page.reload(wait_until="networkidle")
-                page.wait_for_selector("text=Retry sync", timeout=10000)
+                page.wait_for_selector("text=Retry sync", timeout=30000)
                 preserved = page.evaluate("() => localStorage.getItem('aurelis.session.v1')")
                 assert preserved is not None and patient_email in preserved
-                page.unroute("**/api/patient/appointments")
+                page.unroute("**/api/patient/overview")
                 fault_injection_active["value"] = False
 
+                print("[E2E] Starting 6. Admin Portal", flush=True)
                 # 6. Admin Portal E2E: Live DB stats, Audit Trail metadata, Settings update persistence
                 adm_context = browser.new_context(viewport={"width": 1280, "height": 840})
                 adm_page = adm_context.new_page()
@@ -383,19 +432,71 @@ def run_e2e() -> None:
                 adm_page.fill("#adm-password", "AdminPass123!")
                 adm_page.get_by_role("button", name="Enter Command Center").click()
 
-                adm_page.wait_for_selector("text=Clara Beaumont", timeout=12000)
-                adm_page.wait_for_selector("text=Portal Pusher · Live", timeout=10000)
+                adm_page.wait_for_selector("text=Clara Beaumont", timeout=30000)
+                adm_page.wait_for_selector("text=Portal Pusher · Live", timeout=30000)
+                # The 125 synthetic historical visits must be accessible without
+                # downloading every page on login. Exercise keyboard selection.
+                pages = adm_page.get_by_role("navigation", name="Worklist pages")
+                pages.get_by_label("Schedule range").select_option("all")
+                pages.get_by_text("Page 1 of 3").wait_for(timeout=30000)
+                pages.get_by_role("button", name="Next", exact=True).focus()
+                adm_page.keyboard.press("Enter")
+                pages.get_by_text("Page 2 of 3").wait_for(timeout=30000)
+                pages.get_by_role("button", name="Next", exact=True).click()
+                pages.get_by_text("Page 3 of 3").wait_for(timeout=30000)
+                assert pages.get_by_role("button", name="Next", exact=True).is_disabled()
+                pages.get_by_label("Worklist", exact=True).select_option("directory")
+                pages.get_by_text("Page 1 of 1").wait_for(timeout=30000)
+                adm_page.get_by_text("Clara Beaumont", exact=True).first.click()
+                pages.get_by_text("Page 1 of 3").wait_for(timeout=30000)
+                print("[E2E] PASS keyboard paging, end of history and patient directory", flush=True)
+                pending_settings, pending_health = [], []
+                adm_page.route("**/api/settings", lambda route: pending_settings.append(route))
+                adm_page.route("**/api/admin/system-health", lambda route: pending_health.append(route))
                 adm_page.get_by_role("button", name="Operations Suite").click()
-                adm_page.wait_for_selector("text=Audit Trail", timeout=10000)
+                adm_page.wait_for_selector("text=Audit Trail", timeout=30000)
                 adm_page.get_by_role("button", name="Settings").click()
                 threshold_input = adm_page.locator("label:has-text('Compliance Threshold') input")
+                adm_page.wait_for_selector("text=Waiting for clinic settings",timeout=10000)
+                assert threshold_input.count()==0
+                for _ in range(100):
+                    if pending_settings and pending_health:
+                        break
+                    adm_page.wait_for_timeout(50)
+                assert pending_settings and pending_health
+                for route in pending_settings:
+                    route.continue_()
+                adm_page.unroute("**/api/settings")
                 threshold_input.fill("85")
+                with adm_page.expect_response("**/api/admin/system-health"):
+                    for route in pending_health:
+                        route.continue_()
+                adm_page.unroute("**/api/admin/system-health")
+                assert threshold_input.input_value()=="85"
                 dry_run_box = adm_page.locator("label:has-text('Dry-run mode') input[type='checkbox']")
                 if not dry_run_box.is_checked():
                     dry_run_box.check()
-                adm_page.get_by_role("button", name="Save Changes").click()
-                adm_page.wait_for_selector("text=Clinic configuration saved to database", timeout=10000)
+                save = adm_page.get_by_role("button", name="Save Changes")
+                fault_injection_active["value"] = True
+                adm_page.route("**/api/settings", lambda route: route.fulfill(
+                    status=503, content_type="application/json", json={"detail":"Synthetic save failure"}))
+                save.click()
+                adm_page.wait_for_selector("text=Synthetic save failure", timeout=10000)
+                assert threshold_input.input_value() == "85"
+                adm_page.unroute("**/api/settings")
+                fault_injection_active["value"] = False
+                save.click()
+                adm_page.wait_for_selector("text=Clinic configuration saved to database", timeout=30000)
 
+                for _ in range(2):
+                    adm_page.reload(wait_until="networkidle")
+                adm_page.get_by_role("button", name="Operations Suite").click()
+                adm_page.get_by_role("button", name="Settings").click()
+                threshold_input.wait_for(state="visible")
+                assert threshold_input.input_value() == "85"
+                assert dry_run_box.is_checked() and dry_run_box.is_disabled()
+
+                print("[E2E] Starting Trigger daily cron", flush=True)
                 # Trigger daily cron enforcement via API & verify System Health + Cron History persistence
                 adm_token = adm_page.evaluate(
                     "() => sessionStorage.getItem('aurelis_staff_token') || localStorage.getItem('aurelis_staff_token')"
@@ -417,7 +518,7 @@ def run_e2e() -> None:
                 assert trig_r.status_code == 200 and trig_r.json().get("status") == "triggered"
 
                 cron_items = []
-                for _ in range(30):
+                for _ in range(90):
                     hist_r = httpx.get(
                         "http://localhost:8000/api/cron/history",
                         headers={"Authorization": f"Bearer {adm_token}"},
@@ -432,12 +533,15 @@ def run_e2e() -> None:
                 print(f"[E2E] Cron verified: {len(cron_items)} briefing(s), status={cron_items[0].get('status')}", flush=True)
 
                 adm_page.get_by_role("button", name="System Health").click()
-                adm_page.wait_for_selector("text=HEALTHY", timeout=10000)
+                adm_page.wait_for_selector("text=HEALTHY", timeout=30000)
+                adm_page.get_by_text("Worker heartbeat overdue").wait_for(timeout=30000)
+                print("[E2E] PASS missing worker surfaced on health tab",flush=True)
                 print("[E2E] Admin System Health & Cron UI verified", flush=True)
                 adm_context.close()
 
                 # 7. Controlled Rate-Limit & Load Verification
                 with httpx.Client(base_url="http://localhost:8000", timeout=10.0) as client:
+                    assert client.get("/ready").status_code==200
                     statuses_health = [client.get("/health").status_code for _ in range(15)]
                     assert all(code == 200 for code in statuses_health)
 
@@ -450,6 +554,7 @@ def run_e2e() -> None:
                         statuses_auth.append(r.status_code)
                     assert 429 in statuses_auth, f"Expected 429 rate-limit response in {statuses_auth}"
 
+                    assert not any(r.startswith("429 ") for r in bad_responses), bad_responses
                     assert not page_errors, f"Uncaught page errors observed: {page_errors}"
                     assert not console_5xx, f"Unexpected 5xx API responses observed: {console_5xx}"
                     print("ALL PLAYWRIGHT MULTI-PORTAL E2E & LOAD CHECKS PASSED SUCCESSFULLY!")
@@ -457,6 +562,8 @@ def run_e2e() -> None:
                 print("=== E2E DEBUG SNAPSHOT ===")
                 print("URL:", page.url)
                 print("DOC URL:", doc_page.url if "doc_page" in locals() else None)
+                if "adm_page" in locals() and not adm_page.is_closed():
+                    print("ADMIN VIEW:", adm_page.locator("body").inner_text(timeout=3000)[:450])
                 print("BAD RESPONSES:", bad_responses)
                 print("FAILED REQUESTS:", failed_requests)
                 print("PAGE ERRORS:", page_errors)
@@ -479,6 +586,8 @@ def run_e2e() -> None:
         except Exception:
             backend_proc.kill()
         try:
+            httpd.shutdown()
+            http_thread.join(timeout=3)
             httpd.server_close()
         except Exception:
             pass

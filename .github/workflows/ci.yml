@@ -8,6 +8,22 @@ on:
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6388:6379
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: clinic_test
+          POSTGRES_PASSWORD: ci_only
+          POSTGRES_DB: scheduling_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clinic_test -d scheduling_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -17,13 +33,60 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r requirements.txt
+          cache-dependency-path: backend/requirements.lock
+      - run: pip install -r requirements.lock ruff==0.15.21
+      - run: pip check && ruff check .
       - run: pytest tests/ -q
         env:
           APP_ENV: test
           JWT_SECRET_KEY: ci-test-jwt-secret-key-minimum-32-bytes
           PHI_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+
+      - name: Test scheduling and outpatient qualification on migrated PostgreSQL
+        env:
+          APP_ENV: test
+          DRY_RUN_MODE: "true"
+          JWT_SECRET_KEY: ci-test-jwt-secret-key-minimum-32-bytes
+          PHI_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          DATABASE_URL: postgresql+asyncpg://clinic_test:ci_only@127.0.0.1:5432/scheduling_test
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+          python -m alembic downgrade 0004_phase1_scheduling
+          python -m alembic upgrade head
+          python -m alembic check
+          # Probe the actual ARQ cron and Redis on empty, local queues before test seeding.
+          REDIS_URL=redis://127.0.0.1:6388/0 OUTPATIENT_OFFLINE=1 arq worker.WorkerSettings &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..12}; do
+            kill -0 "$worker_pid"
+            if python -m worker --check; then break; fi
+            sleep 3
+          done
+          python -m worker --check
+          kill "$worker_pid"
+          wait "$worker_pid" || true
+          trap - EXIT
+          export PHASE3_TEST_DATABASE_URL="$DATABASE_URL"
+          PHASE1_TEST_DATABASE_URL="$DATABASE_URL" OUTPATIENT_TEST_DATABASE_URL="$DATABASE_URL" \
+            python -m pytest tests/test_hardening.py tests/test_phase1_scheduling.py tests/test_outpatient.py tests/test_phase3.py tests/test_phase4.py -q
+
+      - name: Exercise staff paging on 10,000 synthetic rows per list
+        env:
+          APP_ENV: test
+          DRY_RUN_MODE: "true"
+          JWT_SECRET_KEY: ci-test-jwt-secret-key-minimum-32-bytes
+          PHI_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          DATABASE_URL: postgresql+asyncpg://clinic_test:ci_only@127.0.0.1:5432/scale_test
+        run: |
+          PGPASSWORD=ci_only createdb -h 127.0.0.1 -U clinic_test scale_test
+          python -m alembic upgrade head
+          PHASE5_SCALE_DATABASE_URL="$DATABASE_URL" python -m tests.run_staff_scale
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staff-scale
+          path: backend/scale.json
 
   frontend-checks:
     runs-on: ubuntu-latest
@@ -35,9 +98,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm install
+      - run: npm ci
       - run: npm run typecheck
+      - run: node --test scripts/test-clinic.cjs
       - run: npm run build
         env:
-          NEXT_PUBLIC_API_URL: https://aurelis-clinic-backend.onrender.com
-          VITE_API_URL: https://aurelis-clinic-backend.onrender.com
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+          VITE_API_URL: http://localhost:8000
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify exported patient, doctor and admin workflows locally
+        working-directory: backend
+        run: |
+          pip install -r requirements.lock playwright==1.58.0
+          python -m playwright install --with-deps chromium
+          python -m tests.run_layout_review
+          python -m tests.run_phase5_playwright_e2e
+          python -m tests.run_outpatient_browser
+          PHASE4_DRILL=1 python -m tests.run_outpatient_browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: layout-sample
+          path: backend/layout.json
+          if-no-files-found: warn

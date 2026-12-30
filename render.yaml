@@ -4,9 +4,9 @@ services:
     runtime: python
     plan: free
     rootDir: backend
-    buildCommand: pip install -r requirements.txt && alembic upgrade head
+    buildCommand: pip install -r requirements.lock && alembic upgrade head
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
       - key: APP_ENV
         value: production
