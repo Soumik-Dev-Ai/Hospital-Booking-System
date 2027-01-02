@@ -99,16 +99,16 @@ export default function Header({
 
           <div className="hidden h-8 w-px bg-white/10 xl:block" />
 
-          {/* tabs */}
-          <nav className="mx-auto flex items-center gap-1 rounded-full border border-white/[0.07] bg-white/5 p-1 backdrop-blur-md">
+          <nav aria-label="Doctor workspace" className="mx-auto flex items-center gap-1 rounded-full border border-white/[0.07] bg-white/5 p-1 backdrop-blur-md">
             {TABS.map((t) => {
               const active = tab === t.id;
               const Icon = t.icon;
               return (
                 <button
                   key={t.id}
+                  type="button"
                   onClick={() => onTab(t.id)}
-                  aria-selected={active}
+                  aria-pressed={active}
                   className={cn(
                     "relative flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-[12.5px] font-semibold transition-colors duration-300 sm:px-5",
                     active
